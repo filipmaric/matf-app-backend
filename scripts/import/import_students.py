@@ -4,6 +4,7 @@
 """Import students.csv into the local student directory table."""
 
 import argparse
+import codecs
 import csv
 from pathlib import Path
 import sqlite3
@@ -18,14 +19,35 @@ def normalize_text(value):
     return (value or "").strip()
 
 
-def load_students(csv_path, encoding="utf-16"):
+REQUIRED_COLUMNS = {"Индекс", "Презиме", "Име", "Кориснички налог"}
+
+
+def detect_encoding(csv_path):
+    with open(csv_path, "rb") as handle:
+        prefix = handle.read(4)
+    if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    if prefix.startswith(codecs.BOM_UTF8):
+        return "utf-8-sig"
+    return "utf-8"
+
+
+def detect_delimiter(header):
+    for delimiter in (",", "\t"):
+        columns = next(csv.reader([header], delimiter=delimiter))
+        if REQUIRED_COLUMNS.issubset(columns):
+            return delimiter
+    raise ValueError("Missing required columns or unsupported CSV delimiter (expected comma or tab)")
+
+
+def load_students(csv_path, encoding="auto"):
     """Read student rows from the exported CSV file."""
+    if encoding == "auto":
+        encoding = detect_encoding(csv_path)
     with open(csv_path, "r", encoding=encoding, newline="") as handle:
-        reader = csv.DictReader(handle)
-        required = {"Индекс", "Презиме", "Име", "Кориснички налог"}
-        missing = required - set(reader.fieldnames or [])
-        if missing:
-            raise ValueError(f"Missing columns in CSV: {', '.join(sorted(missing))}")
+        delimiter = detect_delimiter(handle.readline())
+        handle.seek(0)
+        reader = csv.DictReader(handle, delimiter=delimiter)
 
         students = []
         for row in reader:
@@ -60,8 +82,8 @@ def main(argv=None):
     )
     parser.add_argument(
         "--encoding",
-        default="utf-16",
-        help="CSV file encoding (defaults to utf-16)",
+        default="auto",
+        help="CSV file encoding (defaults to auto-detecting UTF-8 or UTF-16)",
     )
     args = parser.parse_args(argv)
 
