@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
@@ -640,12 +642,16 @@ def test_import_timetable_skips_unknown_rows(tmp_path):
     assert row["room_code"] == "406"
 
 
-def test_import_students_populates_directory(tmp_path):
+@pytest.mark.parametrize(
+    ("encoding", "delimiter"),
+    [("utf-16", ","), ("utf-8", ","), ("utf-8", "\t"), ("utf-8-sig", "\t")],
+)
+def test_import_students_populates_directory(tmp_path, encoding, delimiter):
     db_path = tmp_path / "students.db"
     csv_path = tmp_path / "students.csv"
 
-    with csv_path.open("w", encoding="utf-16", newline="") as handle:
-        writer = csv.writer(handle)
+    with csv_path.open("w", encoding=encoding, newline="") as handle:
+        writer = csv.writer(handle, delimiter=delimiter)
         writer.writerow(["Индекс", "Презиме", "Име", "Кориснички налог"])
         writer.writerow(["1140/2025", "Agildere", "Fritz Ali", "em251140"])
         writer.writerow(["2020/2022", "Elmarghani", "Rowaida", "pd222020"])
