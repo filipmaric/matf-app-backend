@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Filip Marić. See LICENCE.
 
-"""Import courses, subjects, and course-group memberships.
+"""Import subjects and their aggregate student counts.
 
-Each distinct group code from column B becomes one row in `courses`.
-The `code` column is the group code itself.
-The `name` column is derived from all distinct subject names attached to
-that group in columns U onward.
-The importer accepts the courses.xlsx workbook and the CSV
-export produced by backend/scripts/export/export_courses.py. Hypatia's
-individual-subject TSV updates only the `subjects` table.
+The importer accepts the courses.xlsx workbook and the CSV export produced by
+backend/scripts/export/export_courses.py. It updates only `subjects` and
+`subject_student_counts`; course rows and course-subject memberships are
+owned by the course-session import workflow.
 """
 
 from __future__ import annotations
@@ -709,8 +706,9 @@ def upsert_courses(
 def upsert_subjects(
     conn: sqlite3.Connection,
     subjects: list[SubjectRecord],
-) -> dict[tuple[str, int, str], int]:
+) -> tuple[dict[tuple[str, int, str], int], int, int, int]:
     ids: dict[tuple[str, int, str], int] = {}
+    inserted = updated = unchanged = 0
     with conn:
         cur = conn.cursor()
         for subject in subjects:
@@ -737,6 +735,7 @@ def upsert_subjects(
                     ),
                 )
                 ids[(subject.code, subject.accreditation, subject.module)] = int(cur.lastrowid)
+                inserted += 1
                 continue
             subject_id, existing_name, existing_year = row
             ids[(subject.code, subject.accreditation, subject.module)] = int(subject_id)
@@ -745,7 +744,10 @@ def upsert_subjects(
                     "UPDATE subjects SET name = ?, year = ? WHERE id = ?",
                     (subject.name, subject.year, subject_id),
                 )
-    return ids
+                updated += 1
+            else:
+                unchanged += 1
+    return ids, inserted, updated, unchanged
 
 
 def upsert_hypatia_subjects(
@@ -958,12 +960,6 @@ def ensure_required_tables(conn: sqlite3.Connection, schema_path: Path) -> None:
     ensure_schema(conn, schema_path)
     conn.executescript(
         """
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_courses_code_unique
-            ON courses(code);
-        """
-    )
-    conn.executescript(
-        """
         CREATE TABLE IF NOT EXISTS subject_student_counts (
             subject_id INTEGER NOT NULL,
             semester_id INTEGER NOT NULL,
@@ -1086,12 +1082,8 @@ def main(argv=None) -> int:
             print(f"ROWS={len(records)}")
             return 0
 
-        cleared_courses = clear_missing_course_semesters(conn, records)
-        subject_ids = upsert_subjects(conn, subjects)
-        inserted, updated, unchanged = upsert_courses(conn, records)
-        normalized_rows = sync_course_subjects(conn, records, memberships, subject_ids)
+        subject_ids, inserted, updated, unchanged = upsert_subjects(conn, subjects)
         subject_student_count_rows = sync_subject_student_counts(conn, records, subject_ids)
-        pruned_subjects = prune_unreferenced_subjects(conn)
     finally:
         conn.close()
 
@@ -1103,12 +1095,9 @@ def main(argv=None) -> int:
     print(f"ROWS={len(records)}")
     print(f"SUBJECTS={len(subjects)}")
     print(f"MEMBERSHIPS={len(memberships)}")
-    print(f"CLEARED_COURSES={cleared_courses}")
-    print(f"PRUNED_SUBJECTS={pruned_subjects}")
     print(f"INSERTED={inserted}")
     print(f"UPDATED={updated}")
     print(f"UNCHANGED={unchanged}")
-    print(f"COURSE_SUBJECTS_INSERTED={normalized_rows}")
     print(f"SUBJECT_STUDENT_COUNTS_INSERTED={subject_student_count_rows}")
     return 0
 

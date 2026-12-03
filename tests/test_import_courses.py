@@ -313,7 +313,7 @@ def write_exported_courses_csv_with_course_only_row(path):
         writer.writerow(["C2", "Course Two", "пролећни", 0, "", "", "", "", ""])
 
 
-def test_import_course_groups_populates_courses_table(tmp_path):
+def test_import_course_groups_does_not_change_courses_or_course_subjects(tmp_path):
     db_path = tmp_path / "courses.db"
     csv_path = tmp_path / "course_groups.csv"
     workbook_path = tmp_path / "courses.xlsx"
@@ -381,11 +381,14 @@ def test_import_course_groups_populates_courses_table(tmp_path):
         """,
     )
     csv_rows = read_csv_rows(csv_path)
-    assert len(rows) == count_distinct_group_codes(workbook_path) + 1
+    assert [dict(row) for row in rows] == [
+        {"code": "KEEP-SEM1", "name": "Keep Course"},
+        {"code": "STALE-SEM3", "name": "Stale Fall Course"},
+        {"code": "STALE-SEM4", "name": "Stale Spring Course"},
+    ]
     assert len(csv_rows) == count_distinct_group_codes(workbook_path)
-    assert len(rows) == len({row["code"] for row in rows})
     assert len(subject_rows) == count_distinct_subjects(workbook_path)
-    assert len(course_subject_rows) == count_distinct_memberships(workbook_path)
+    assert course_subject_rows == []
     assert len(count_rows) == 4
     assert all(row[1] == 7 for row in count_rows)
     assert f"DUPLICATE_PAIRS={count_duplicate_membership_pairs(workbook_path)}" in result.stderr
@@ -394,8 +397,8 @@ def test_import_course_groups_populates_courses_table(tmp_path):
     assert "ACADEMIC_YEAR=2026/27" in result.stdout
     assert "SEMESTER=2026/27. јесењи" in result.stdout
     assert "SEMESTER=2026/27. пролећни" in result.stdout
-    assert "CLEARED_COURSES=2" in result.stdout
-    assert "PRUNED_SUBJECTS=" in result.stdout
+    assert "CLEARED_COURSES=" not in result.stdout
+    assert "COURSE_SUBJECTS_INSERTED=" not in result.stdout
     assert not any(
         row["code"] == "2А1.03"
         and row["name"] == "Међузвездана материја"
@@ -404,15 +407,6 @@ def test_import_course_groups_populates_courses_table(tmp_path):
         and row["year"] == 0
         for row in subject_rows
     )
-
-    assert next(row for row in semester_rows if row["code"] == "KEEP-SEM1")["semester"] == 1
-    p101 = next(row for row in rows if row["code"] == "П101")
-    assert p101["name"] == "Увод у алгоритме / Програмирање 2"
-    assert next(row for row in semester_rows if row["code"] == "П099")["semester"] == 3
-    assert next(row for row in semester_rows if row["code"] == "П101")["semester"] == 4
-    assert next(row for row in semester_rows if row["code"] == "Р274")["semester"] == 4
-    assert "STALE-SEM3" not in {row["code"] for row in rows}
-    assert "STALE-SEM4" not in {row["code"] for row in rows}
 
     csv_p101 = next(row for row in csv_rows if row["code"] == "П101")
     assert csv_p101["name"] == "Увод у алгоритме / Програмирање 2"
@@ -459,15 +453,12 @@ def test_import_course_groups_accepts_exported_csv(tmp_path):
         ORDER BY course_code, subject_id
         """,
     )
-    assert rows == [
-        {"code": "C1", "name": "Course One", "semester": 3, "requires_computers": 1},
-        {"code": "C2", "name": "Course Two", "semester": 4, "requires_computers": 0},
-    ]
+    assert rows == []
     assert subject_rows == [
         {"code": "S1", "name": "Subject One", "accreditation": 2015, "module": "М", "year": 2},
         {"code": "S2", "name": "Subject Two", "accreditation": 2022, "module": "М", "year": 3},
     ]
-    assert len(course_subject_rows) == 2
+    assert course_subject_rows == []
 
 
 def test_import_course_groups_skips_csv_rows_without_module(tmp_path):
@@ -530,15 +521,12 @@ def test_import_course_groups_skips_csv_rows_without_module(tmp_path):
         """,
     )
 
-    assert rows == [
-        {"code": "C1", "name": "Course One", "semester": 3, "requires_computers": 1},
-        {"code": "C2", "name": "Course Two", "semester": 4, "requires_computers": 0},
-    ]
+    assert rows == []
     assert subject_rows == [
         {"code": "S1", "name": "Subject One", "accreditation": 2015, "module": "М", "year": 2},
         {"code": "S2", "name": "Subject Two", "accreditation": 2022, "module": "М", "year": 3},
     ]
-    assert len(course_subject_rows) == 2
+    assert course_subject_rows == []
 
 
 def test_import_course_groups_keeps_course_without_subject_data(tmp_path):
@@ -569,10 +557,7 @@ def test_import_course_groups_keeps_course_without_subject_data(tmp_path):
             "SELECT code, name, semester, requires_computers FROM courses ORDER BY code",
         )
     ]
-    assert rows == [
-        {"code": "C1", "name": "Course One", "semester": 3, "requires_computers": 1},
-        {"code": "C2", "name": "Course Two", "semester": 4, "requires_computers": 0},
-    ]
+    assert rows == []
 
 
 def test_import_course_groups_merges_requires_computers_from_duplicate_csv_rows(tmp_path):
@@ -619,9 +604,7 @@ def test_import_course_groups_merges_requires_computers_from_duplicate_csv_rows(
             "SELECT code, name, semester, requires_computers FROM courses ORDER BY code",
         )
     ]
-    assert rows == [
-        {"code": "C1", "name": "Course One", "semester": 3, "requires_computers": 1},
-    ]
+    assert rows == []
 
 
 def test_import_courses_accepts_hypatia_subject_tsv_without_changing_course_groups(tmp_path):
