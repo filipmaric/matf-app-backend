@@ -49,10 +49,18 @@ HYPATIA_SUBJECT_HEADERS = {
     "subject_year",
 }
 HYPATIA_MODULE_RE = re.compile(r"^[12]([А-ЯЂЈЉЊЋЏ]+)(?:\.0)?\.(\d{2})$", re.IGNORECASE)
+SPECIAL_HYPATIA_MODULE_RE = re.compile(r"^(ЕМ\s*-\s*МАСС)\.(\d{2})$", re.IGNORECASE)
 
 
 def normalize_text(value) -> str:
     return " ".join(str(value or "").split())
+
+
+def parse_hypatia_subject_module(raw_module: str, accreditation: int) -> str | None:
+    match = HYPATIA_MODULE_RE.fullmatch(raw_module)
+    if match is not None and accreditation % 100 == int(match[2]):
+        return match[1]
+    return None
 
 
 def parse_key_value_block(text: str) -> dict[str, str]:
@@ -378,11 +386,12 @@ def load_hypatia_subjects(csv_path: Path, start_year: int) -> tuple[list[Subject
             if semester is None or semester[0] != start_year:
                 raise ValueError(f"Invalid course semester at row {row_number}: {row['course_semester']!r}")
 
-            module_match = HYPATIA_MODULE_RE.fullmatch(raw_module)
             accreditation = int(accreditation_text)
-            if module_match is None or accreditation % 100 != int(module_match[2]):
+            if SPECIAL_HYPATIA_MODULE_RE.fullmatch(raw_module):
+                continue
+            module = parse_hypatia_subject_module(raw_module, accreditation)
+            if module is None:
                 raise ValueError(f"Invalid subject module at row {row_number}: {raw_module!r}")
-            module = module_match[1]
             year = parse_subject_year(row["subject_year"])
             key = (code, accreditation, module)
             previous = subjects.get(key)

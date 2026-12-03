@@ -46,6 +46,7 @@ SEMESTER_ALIASES = {
 }
 
 HYPATIA_MODULE_RE = re.compile(r"^[12]([А-ЯЂЈЉЊЋЏ]+)\.(\d{2})$", re.IGNORECASE)
+SPECIAL_HYPATIA_MODULE_RE = re.compile(r"^(ЕМ\s*-\s*МАСС)\.(\d{2})$", re.IGNORECASE)
 UNSUPPORTED_HYPATIA_SUBJECT_CODES = {
     "МАСС1.07",
     "МАСС1.08",
@@ -157,6 +158,9 @@ def _resolve_subject_id(cur, code, accreditation, module):
 def _canonical_module(value):
     module = _normalize(value)
     match = HYPATIA_MODULE_RE.fullmatch(module)
+    if match:
+        return match.group(1)
+    match = SPECIAL_HYPATIA_MODULE_RE.fullmatch(module)
     return match.group(1) if match else module
 
 

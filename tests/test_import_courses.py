@@ -93,6 +93,34 @@ def run_script(args):
     )
 
 
+def test_hypatia_subject_import_skips_master_module_label(tmp_path):
+    db_path = tmp_path / "courses.db"
+    csv_path = tmp_path / "courses_2026_1.csv"
+    init_db(db_path)
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow([
+            "course_code_(subject_code)", "course_name_(subject_name)",
+            "course_semester", "subject_code", "subject_name",
+            "subject_accreditation", "subject_module", "subject_year",
+        ])
+        writer.writerow([
+            "МАСС1.07", "Стручна пракса", "2026/27. јесењи",
+            "МАСС1.07", "Стручна пракса", "2022", "ЕМ - МАСС.22", "5",
+        ])
+        writer.writerow([
+            "МА01", "Математика 1", "2026/27. јесењи",
+            "МА01", "Математика 1", "2022", "1АФ.22", "1",
+        ])
+
+    result = run_script([
+        "scripts/import/import_courses.py", "--year", "2026", "--input", str(csv_path),
+        "--database", str(db_path), "--schema", str(REPO_ROOT / "schema.sql"),
+    ])
+    assert "SUBJECTS=1" in result.stdout
+    assert tuple(fetch_all(db_path, "SELECT code, module FROM subjects")[0]) == ("МА01", "АФ")
+
+
 def fetch_all(db_path, query):
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row

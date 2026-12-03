@@ -104,28 +104,50 @@ def main(argv=None):
         mydb.ensure_student_directory_schema(conn)
         with conn:
             cur = conn.cursor()
+            inserted = 0
+            updated = 0
+            unchanged = 0
             for student in students:
-                cur.execute(
+                existing = cur.execute(
                     """
-                    INSERT INTO students (
-                        username, student_index, surname, given_name
-                    ) VALUES (?, ?, ?, ?)
-                    ON CONFLICT(username) DO UPDATE SET
-                        student_index = excluded.student_index,
-                        surname = excluded.surname,
-                        given_name = excluded.given_name
-                    WHERE students.student_index IS NOT excluded.student_index
-                       OR students.surname IS NOT excluded.surname
-                       OR students.given_name IS NOT excluded.given_name
+                    SELECT student_index, surname, given_name
+                    FROM students
+                    WHERE username = ?
                     """,
-                    (
-                        student["username"],
-                        student["student_index"],
-                        student["surname"],
-                        student["given_name"],
-                    ),
+                    (student["username"],),
+                ).fetchone()
+                values = (
+                    student["student_index"],
+                    student["surname"],
+                    student["given_name"],
                 )
+                if existing is None:
+                    cur.execute(
+                        """
+                        INSERT INTO students (
+                            username, student_index, surname, given_name
+                        ) VALUES (?, ?, ?, ?)
+                        """,
+                        (student["username"], *values),
+                    )
+                    inserted += 1
+                elif tuple(existing) == values:
+                    unchanged += 1
+                else:
+                    cur.execute(
+                        """
+                        UPDATE students
+                        SET student_index = ?, surname = ?, given_name = ?
+                        WHERE username = ?
+                        """,
+                        (*values, student["username"]),
+                    )
+                    updated += 1
         print(f"Imported {len(students)} students into {args.database}")
+        print(f"INSERTED={inserted}")
+        print(f"UPDATED={updated}")
+        print(f"UNCHANGED={unchanged}")
+        print(f"TOTAL={len(students)}")
         return 0
     except Exception as exc:
         conn.rollback()
