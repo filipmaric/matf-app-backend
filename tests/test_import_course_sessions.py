@@ -23,6 +23,9 @@ load_csv_rows = importlib.import_module(
 lookup_teacher_id = importlib.import_module(
     "scripts.import.import_course_sessions"
 ).lookup_teacher_id
+expand_group_names = importlib.import_module(
+    "scripts.import.import_course_sessions"
+).expand_group_names
 
 
 def semester_number_for_token(semester_token):
@@ -156,11 +159,6 @@ def test_representative_course_session_exports_import_and_repeat_cleanly(tmp_pat
                         "INSERT OR IGNORE INTO courses (name, code, semester) VALUES (?, ?, ?)",
                         (row.course_name or row.course_code, row.course_code, semester),
                     )
-                    for group_name in row.group_names:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO groups (name) VALUES (?)",
-                            (normalize_group_name(group_name),),
-                        )
     finally:
         conn.close()
 
@@ -204,8 +202,14 @@ def test_representative_course_session_exports_import_and_repeat_cleanly(tmp_pat
             "SELECT COUNT(*) FROM course_sessions"
         ).fetchone()[0]
         assert first_session_count > 0
-        assert second_session_count >= first_session_count
+        assert second_session_count == first_session_count
         assert conn.execute("SELECT COUNT(*) FROM session_groups").fetchone()[0] > 0
+        group_names = {
+            row[0] for row in conn.execute("SELECT name FROM groups")
+        }
+        assert "5imrsp" not in group_names
+        assert "5mrsp" not in group_names
+        assert {"5i", "5m", "5r", "5s", "5p"}.issubset(group_names)
     finally:
         conn.close()
 
@@ -246,6 +250,29 @@ def test_three_part_teacher_name_falls_back_to_two_name_match():
         conn.close()
 
     assert teacher_id == 1
+
+
+def test_nested_composite_group_is_expanded_to_atomic_groups():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        """
+        CREATE TABLE groups (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            module TEXT
+        );
+        """
+    )
+    conn.executemany(
+        "INSERT INTO groups (name, module) VALUES (?, NULL)",
+        [(name,) for name in ("5imrsp", "5i", "5mrsp", "5m", "5r", "5s", "5p")],
+    )
+    try:
+        assert expand_group_names(conn.cursor(), ("5imrsp",)) == (
+            "5i", "5m", "5r", "5s", "5p"
+        )
+    finally:
+        conn.close()
 
 
 def init_db(db_path):

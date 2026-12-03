@@ -84,3 +84,19 @@ def test_shared_prefixes_and_repeated_years_are_supported():
         "3r",
         "3s",
     )
+
+
+def test_fixed_catalog_splits_without_database_atoms():
+    aliases = {"5mmlk": ("5m", "5l", "5lm"), "5mlk": ("5l", "5lm")}
+    assert split_composite_group("1o12", set(), MODULE_TOKENS, aliases=aliases) == (
+        "1o1", "1o2"
+    )
+    assert split_composite_group("2mp3l4sr", set(), MODULE_TOKENS, aliases=aliases) == (
+        "2m", "2p", "3l", "4s", "4r"
+    )
+    assert split_composite_group("5imrsp", set(), MODULE_TOKENS, aliases=aliases) == (
+        "5i", "5m", "5r", "5s", "5p"
+    )
+    assert split_composite_group("5mlk", set(), MODULE_TOKENS, aliases=aliases) == (
+        "5l", "5lm"
+    )

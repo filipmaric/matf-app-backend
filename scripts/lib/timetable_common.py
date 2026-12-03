@@ -95,6 +95,93 @@ def normalize_group_name(name: str) -> str:
     return text.lower()
 
 
+FIXED_GROUP_MODULE_TOKENS = frozenset({"m", "p", "l", "s", "r", "o", "i", "aa", "ai", "af", "lm"})
+FIXED_GROUP_ACCREDITATIONS = frozenset({"15", "17", "19", "22"})
+
+
+def _parse_fixed_group_label(normalized: str) -> tuple[str, ...] | None:
+    """Parse compact group labels without consulting the database."""
+    if not re.fullmatch(r"[0-9][a-z0-9]+", normalized):
+        return None
+
+    tokens = tuple(sorted(FIXED_GROUP_MODULE_TOKENS, key=len, reverse=True))
+
+    @lru_cache(maxsize=None)
+    def parse(position: int, current_year: str | None) -> tuple[tuple[str, ...], ...]:
+        if position == len(normalized):
+            return ((),)
+
+        if normalized[position].isdigit():
+            year = normalized[position]
+            token_position = position + 1
+        elif current_year is not None:
+            year = current_year
+            token_position = position
+        else:
+            return ()
+
+        token_matches = [
+            token
+            for token in tokens
+            if normalized.startswith(token, token_position)
+        ]
+        paths: set[tuple[str, ...]] = set()
+        for token in token_matches:
+            suffix_position = token_position + len(token)
+
+            if token == "o":
+                digit_end = suffix_position
+                while digit_end < len(normalized) and normalized[digit_end].isdigit():
+                    digit_end += 1
+                digit_run = normalized[suffix_position:digit_end]
+                if digit_run:
+                    if digit_run[:2] in FIXED_GROUP_ACCREDITATIONS:
+                        for tail in parse(suffix_position + 2, year):
+                            paths.add((f"{year}{token}{digit_run[:2]}",) + tail)
+                    else:
+                        group_parts = tuple(f"{year}{token}{digit}" for digit in digit_run)
+                        for tail in parse(digit_end, year):
+                            paths.add(group_parts + tail)
+                else:
+                    for tail in parse(suffix_position, year):
+                        paths.add((f"{year}{token}",) + tail)
+                continue
+
+            suffix_options: set[tuple[str, int]] = {("", suffix_position)}
+            if normalized[suffix_position:suffix_position + 2] in FIXED_GROUP_ACCREDITATIONS:
+                accreditation = normalized[suffix_position:suffix_position + 2]
+                suffix_options.add(
+                    (accreditation, suffix_position + 2)
+                )
+                if normalized[suffix_position + 2:suffix_position + 3] and normalized[suffix_position + 2] in "abcv":
+                    suffix_options.add(
+                        (
+                            accreditation + normalized[suffix_position + 2],
+                            suffix_position + 3,
+                        )
+                    )
+            if suffix_position < len(normalized) and normalized[suffix_position] in "abcv":
+                suffix = normalized[suffix_position]
+                suffix_options.add((suffix, suffix_position + 1))
+                if normalized[suffix_position + 1:suffix_position + 3] in FIXED_GROUP_ACCREDITATIONS:
+                    suffix_options.add(
+                        (
+                            suffix + normalized[suffix_position + 1:suffix_position + 3],
+                            suffix_position + 3,
+                        )
+                    )
+            for suffix, next_position in suffix_options:
+                for tail in parse(next_position, year):
+                    paths.add((f"{year}{token}{suffix}",) + tail)
+
+        return tuple(paths)
+
+    paths = parse(0, None)
+    if len(paths) != 1:
+        return None
+    return paths[0]
+
+
 def split_composite_group(
     name: str,
     atomic_groups: set[str] | frozenset[str],
@@ -110,6 +197,9 @@ def split_composite_group(
     known = set(filter(None, map(normalize_group_name, atomic_groups)))
     if aliases and normalized in aliases:
         return aliases[normalized]
+    fixed_path = _parse_fixed_group_label(normalized)
+    if fixed_path is not None:
+        return fixed_path
     if not re.fullmatch(r"[0-9][a-z][a-z0-9]*", normalized):
         return (normalized,) if normalized in known else None
 

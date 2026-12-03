@@ -197,9 +197,11 @@ def expand_group_names(cur: sqlite3.Cursor, group_names: tuple[str, ...]) -> tup
         if normalize_group_name(row[0])
     }
     tokens = _group_tokens(cur)
-    expanded: list[str] = []
-    for group_name in group_names:
+
+    def expand_one(group_name: str, ancestors: frozenset[str]) -> tuple[str, ...]:
         normalized = normalize_group_name(group_name)
+        if not normalized or normalized in ancestors:
+            return (normalized,) if normalized else ()
         components = split_composite_group(
             normalized,
             known_groups,
@@ -207,8 +209,23 @@ def expand_group_names(cur: sqlite3.Cursor, group_names: tuple[str, ...]) -> tup
             aliases=GROUP_ALIASES,
         )
         if components is None:
-            components = (normalized,)
+            # Some legitimate atomic groups do not carry a known module token,
+            # for example 2a15 or 3bf. Keep those as atomic labels; recognized
+            # composite spellings are expanded before this branch.
+            return (normalized,)
+        if components == (normalized,):
+            return (normalized,)
+        expanded_components: list[str] = []
+        next_ancestors = ancestors | {normalized}
         for component in components:
+            for expanded_component in expand_one(component, next_ancestors):
+                if expanded_component and expanded_component not in expanded_components:
+                    expanded_components.append(expanded_component)
+        return tuple(expanded_components)
+
+    expanded: list[str] = []
+    for group_name in group_names:
+        for component in expand_one(group_name, frozenset()):
             if component and component not in expanded:
                 expanded.append(component)
     return tuple(expanded)
@@ -818,13 +835,13 @@ def main(argv=None) -> int:
                 rows,
                 skipped_file=skipped_file_handle,
             )
-            all_group_names = {
-                group_name
+            atomic_group_names = {
+                atomic_group_name
                 for semester_rows in planned_rows.values()
                 for row in semester_rows
-                for group_name in row.group_names
+                for atomic_group_name in expand_group_names(cur, row.group_names)
             }
-            ensure_groups(cur, all_group_names)
+            ensure_groups(cur, atomic_group_names)
             if not args.preserve_existing:
                 for semester_id in sorted(planned_rows):
                     clear_semester_schedule(conn, semester_id)
