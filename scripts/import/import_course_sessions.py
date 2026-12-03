@@ -19,17 +19,26 @@ from openpyxl import load_workbook
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from semester_utils import academic_year_label, parse_school_year_start_year, semester_display_name, school_year_semester_ids
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lib.timetable_common import get_or_create_group, normalize_group_name
+from lib.timetable_common import (
+    get_or_create_group,
+    normalize_group_name,
+    split_composite_group,
+)
 EXCLUDED_SHEETS = {"Фонд", "Све"}
 CSV_TEACHER_USERNAME_FIELDS = ("teacher_username",)
 CSV_TEACHER_NAME_FIELDS = ("teacher_name", "teacher")
-CSV_COURSE_CODE_FIELDS = ("course_code", "course")
+CSV_COURSE_CODE_FIELDS = ("course_code", "course", "course_code_(subject_code)")
+CSV_COURSE_NAME_FIELDS = ("course_name", "course_name_(subject_name)")
 CSV_SEMESTER_FIELDS = ("semester_name", "semester_label", "semester", "term")
 CSV_TYPE_FIELDS = ("type", "session_type")
 CSV_GROUP_FIELDS = ("group_names", "groups")
 CSV_WEEKLY_LESSONS_FIELDS = ("weekly_lessons", "weekly_lesson_count", "fond", "fund")
 UNKNOWN_TEACHER_NAME = "Непознат наставник"
 UNKNOWN_TEACHER_USERNAME = "unknown.teacher"
+GROUP_ALIASES = {
+    "5mmlk": ("5m", "5l", "5lm"),
+    "5mlk": ("5l", "5lm"),
+}
 
 
 @dataclass(frozen=True)
@@ -39,10 +48,13 @@ class CourseSessionRow:
     teacher_name: str
     teacher_username: str
     course_code: str
+    course_name: str
     semester_label: str
     session_type: str
     group_names: tuple[str, ...]
     weekly_lessons: float
+    is_virtual: bool
+    is_hypatia: bool
 
 
 def normalize_text(value) -> str:
@@ -60,6 +72,10 @@ def parse_weekly_lessons(value) -> float:
     if weekly_lessons < 0:
         return 0.0
     return weekly_lessons
+
+
+def parse_flag(value) -> bool:
+    return normalize_text(value).casefold() in {"1", "да", "da", "yes", "true", "x", "*"}
 
 
 def row_has_content(row: tuple) -> bool:
@@ -160,6 +176,44 @@ def ensure_groups(cur: sqlite3.Cursor, group_names: set[str]) -> None:
         get_or_create_group(cur, group_name)
 
 
+def _group_tokens(cur: sqlite3.Cursor) -> set[str]:
+    tokens = {"af", "ai", "i", "l", "lm", "m", "o", "p", "r", "s"}
+    for row in cur.execute("SELECT module FROM groups WHERE module IS NOT NULL"):
+        for value in re.split(r"[,;/]", row[0] or ""):
+            token = normalize_group_name(value)
+            if not token:
+                continue
+            tokens.add(token)
+            if token.startswith("m") and len(token) > 1:
+                tokens.add(token[1:])
+    return tokens
+
+
+def expand_group_names(cur: sqlite3.Cursor, group_names: tuple[str, ...]) -> tuple[str, ...]:
+    """Expand compact group labels into the atomic groups used by enrollments."""
+    known_groups = {
+        normalize_group_name(row[0])
+        for row in cur.execute("SELECT name FROM groups")
+        if normalize_group_name(row[0])
+    }
+    tokens = _group_tokens(cur)
+    expanded: list[str] = []
+    for group_name in group_names:
+        normalized = normalize_group_name(group_name)
+        components = split_composite_group(
+            normalized,
+            known_groups,
+            tokens,
+            aliases=GROUP_ALIASES,
+        )
+        if components is None:
+            components = (normalized,)
+        for component in components:
+            if component and component not in expanded:
+                expanded.append(component)
+    return tuple(expanded)
+
+
 def ensure_unknown_teacher(cur: sqlite3.Cursor) -> int:
     """Return the placeholder teacher used for unresolved workbook labels."""
     row = cur.execute(
@@ -187,6 +241,24 @@ def lookup_course(cur: sqlite3.Cursor, course_code: str) -> tuple[int, int] | No
     if row is None:
         return None
     return int(row[0]), int(row[1])
+
+
+def ensure_course_for_session(
+    cur: sqlite3.Cursor, course_code: str, course_name: str, semester_id: int
+) -> tuple[int, int]:
+    """Create a course row for a new flat Hypatia session code if needed."""
+    name = normalize_text(course_name) or course_code
+    row = cur.execute(
+        "SELECT id, semester FROM courses WHERE code = ?",
+        (course_code,),
+    ).fetchone()
+    if row is not None:
+        return int(row[0]), int(row[1])
+    cur.execute(
+        "INSERT INTO courses (name, code, semester) VALUES (?, ?, ?)",
+        (name, course_code, semester_id),
+    )
+    return int(cur.lastrowid), semester_id
 
 
 def resolve_semester_term(raw_value: str) -> str | None:
@@ -279,10 +351,13 @@ def load_workbook_rows(workbook_path: Path) -> list[CourseSessionRow]:
                     teacher_name=teacher_name,
                     teacher_username="",
                     course_code=course_code,
+                    course_name=normalize_text(row[2] if len(row) > 2 else None),
                     semester_label=semester_label,
                     session_type=session_type,
                     group_names=tuple(group_names),
                     weekly_lessons=weekly_lessons,
+                    is_virtual=False,
+                    is_hypatia=False,
                 )
             )
 
@@ -292,11 +367,18 @@ def load_workbook_rows(workbook_path: Path) -> list[CourseSessionRow]:
 def load_csv_rows(csv_path: Path) -> list[CourseSessionRow]:
     rows: list[CourseSessionRow] = []
     with csv_path.open(encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
+        sample = handle.read(8192)
+        handle.seek(0)
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",\t;")
+        except csv.Error:
+            dialect = csv.excel_tab if "\t" in sample.splitlines()[0] else csv.excel
+        reader = csv.DictReader(handle, dialect=dialect)
         if reader.fieldnames is None:
             return rows
 
         fieldnames = {normalize_text(name).casefold() for name in reader.fieldnames}
+        is_hypatia = "course_code_(subject_code)" in fieldnames
         aliases_present = {
             "teacher": any(name in fieldnames for name in CSV_TEACHER_NAME_FIELDS)
             or any(name in fieldnames for name in CSV_TEACHER_USERNAME_FIELDS),
@@ -322,12 +404,15 @@ def load_csv_rows(csv_path: Path) -> list[CourseSessionRow]:
                     teacher_name=pick_csv_value(row, *CSV_TEACHER_NAME_FIELDS),
                     teacher_username=pick_csv_value(row, *CSV_TEACHER_USERNAME_FIELDS),
                     course_code=pick_csv_value(row, *CSV_COURSE_CODE_FIELDS),
+                    course_name=pick_csv_value(row, *CSV_COURSE_NAME_FIELDS),
                     semester_label=pick_csv_value(row, *CSV_SEMESTER_FIELDS),
                     session_type=pick_csv_value(row, *CSV_TYPE_FIELDS),
                     group_names=split_group_names(pick_csv_value(row, *CSV_GROUP_FIELDS)),
                     weekly_lessons=parse_weekly_lessons(
                         pick_csv_value(row, *CSV_WEEKLY_LESSONS_FIELDS)
                     ),
+                    is_virtual=parse_flag(row.get("virtual_course_(*_course)")),
+                    is_hypatia=is_hypatia,
                 )
             )
     return rows
@@ -415,9 +500,11 @@ def import_rows(
     academic_year: str,
     *,
     skipped_file=None,
-) -> tuple[int, int, int]:
+    preserve_existing=False,
+) -> tuple[int, int, int, int]:
     imported_sessions = 0
     imported_group_links = 0
+    updated_teachers = 0
     skipped_rows = 0
     seen_keys: set[tuple[int, int, int, str, tuple[int, ...]]] = set()
     target_course_semester = expected_course_semester(cur, academic_year, semester_name)
@@ -445,13 +532,18 @@ def import_rows(
 
         course_row = lookup_course(cur, row.course_code)
         if course_row is None:
-            problems.append(f"unknown course: {row.course_code}")
-            course_id = None
+            course_id, course_semester = ensure_course_for_session(
+                cur, row.course_code, row.course_name, semester_id
+            )
         else:
             course_id, course_semester = course_row
             if target_course_semester is None:
                 problems.append(f"unsupported semester: {semester_name}")
-            elif course_semester != target_course_semester:
+            elif (
+                course_semester != target_course_semester
+                and not row.is_virtual
+                and not row.is_hypatia
+            ):
                 problems.append(
                     f"semester mismatch for course {row.course_code}: "
                     f"course semester={course_semester}, row semester={target_course_semester}"
@@ -462,9 +554,10 @@ def import_rows(
         if teacher_id is None:
             teacher_id = ensure_unknown_teacher(cur)
 
+        expanded_group_names = expand_group_names(cur, row.group_names)
         group_ids: list[int] = []
         missing_groups: list[str] = []
-        for group_name in row.group_names:
+        for group_name in expanded_group_names:
             group_id = lookup_id(cur, "groups", "name", group_name)
             if group_id is None:
                 get_or_create_group(cur, group_name)
@@ -501,6 +594,92 @@ def import_rows(
             continue
         seen_keys.add(session_key)
 
+        if preserve_existing:
+            existing_rows = cur.execute(
+                """
+                SELECT cs.id
+                FROM course_sessions cs
+                WHERE cs.course_id = ?
+                  AND cs.semester_id = ?
+                  AND cs.type = ?
+                """,
+                (course_id, semester_id, row.session_type),
+            ).fetchall()
+            wanted_groups = set(group_ids)
+            matching_rows = []
+            for existing_row in existing_rows:
+                existing_group_rows = cur.execute(
+                    """
+                    SELECT sg.group_id, g.name
+                    FROM session_groups sg
+                    JOIN groups g ON g.id = sg.group_id
+                    WHERE sg.session_id = ?
+                    """,
+                    (existing_row[0],),
+                ).fetchall()
+                existing_groups = {
+                    int(group_row[0])
+                    for group_row in existing_group_rows
+                }
+                expanded_existing_names = expand_group_names(
+                    cur,
+                    tuple(group_row[1] for group_row in existing_group_rows),
+                )
+                if expanded_existing_names:
+                    expanded_existing_groups = {
+                        int(group_row[0])
+                        for group_row in cur.execute(
+                            "SELECT id FROM groups WHERE name IN ({})".format(
+                                ", ".join("?" for _ in expanded_existing_names)
+                            ),
+                            expanded_existing_names,
+                        ).fetchall()
+                    }
+                else:
+                    expanded_existing_groups = set()
+                if expanded_existing_groups == wanted_groups:
+                    teacher_row = cur.execute(
+                        "SELECT teacher_id FROM course_sessions WHERE id = ?",
+                        (existing_row[0],),
+                    ).fetchone()
+                    matching_rows.append((existing_row[0], int(teacher_row[0])))
+
+            same_teacher_rows = [
+                row_data for row_data in matching_rows if row_data[1] == teacher_id
+            ]
+            if same_teacher_rows:
+                matching_rows = same_teacher_rows[:1]
+            elif len(matching_rows) > 1:
+                # Multiple different teachers match the same course/type/groups;
+                # do not guess which existing session should be reassigned.
+                matching_rows = []
+
+            if len(matching_rows) == 1:
+                existing_session_id, existing_teacher_id = matching_rows[0]
+                if existing_teacher_id != teacher_id:
+                    cur.execute(
+                        "UPDATE course_sessions SET teacher_id = ? WHERE id = ?",
+                        (teacher_id, existing_session_id),
+                    )
+                    updated_teachers += 1
+
+                existing_group_rows = cur.execute(
+                    "SELECT group_id FROM session_groups WHERE session_id = ?",
+                    (existing_session_id,),
+                ).fetchall()
+                existing_groups = {int(group_row[0]) for group_row in existing_group_rows}
+                if existing_groups != wanted_groups:
+                    cur.execute(
+                        "DELETE FROM session_groups WHERE session_id = ?",
+                        (existing_session_id,),
+                    )
+                    for group_id in sorted(wanted_groups):
+                        cur.execute(
+                            "INSERT INTO session_groups (session_id, group_id) VALUES (?, ?)",
+                            (existing_session_id, group_id),
+                        )
+                continue
+
         cur.execute(
             """
             INSERT INTO course_sessions
@@ -522,7 +701,7 @@ def import_rows(
             )
             imported_group_links += 1
 
-    return imported_sessions, imported_group_links, skipped_rows
+    return imported_sessions, imported_group_links, updated_teachers, skipped_rows
 
 
 def main(argv=None) -> int:
@@ -555,6 +734,11 @@ def main(argv=None) -> int:
         "--failed-rows-file",
         default=None,
         help="Write skipped rows to this file in addition to stderr",
+    )
+    parser.add_argument(
+        "--preserve-existing",
+        action="store_true",
+        help="Merge sessions without deleting existing timetable or attendance-linked sessions",
     )
     args = parser.parse_args(argv)
 
@@ -601,16 +785,18 @@ def main(argv=None) -> int:
                 for group_name in row.group_names
             }
             ensure_groups(cur, all_group_names)
-            for semester_id in sorted(planned_rows):
-                clear_semester_schedule(conn, semester_id)
+            if not args.preserve_existing:
+                for semester_id in sorted(planned_rows):
+                    clear_semester_schedule(conn, semester_id)
 
             imported_sessions = 0
             imported_group_links = 0
+            updated_teachers = 0
             semester_summaries: list[tuple[str, int, int, int]] = []
             for semester_id in sorted(planned_rows):
                 semester_rows = planned_rows[semester_id]
                 semester_name = semester_names_by_id[semester_id]
-                semester_imported_sessions, semester_imported_group_links, semester_skipped = (
+                semester_imported_sessions, semester_imported_group_links, semester_updated_teachers, semester_skipped = (
                     import_rows(
                         cur,
                     semester_rows,
@@ -618,10 +804,12 @@ def main(argv=None) -> int:
                     semester_name,
                     start_year,
                     skipped_file=skipped_file_handle,
+                        preserve_existing=args.preserve_existing,
                 )
                 )
                 imported_sessions += semester_imported_sessions
                 imported_group_links += semester_imported_group_links
+                updated_teachers += semester_updated_teachers
                 skipped_rows += semester_skipped
                 semester_summaries.append(
                     (
@@ -651,6 +839,7 @@ def main(argv=None) -> int:
         print(f"SKIPPED={semester_skipped}")
     print(f"TOTAL_IMPORTED={imported_sessions}")
     print(f"TOTAL_SESSION_GROUPS={imported_group_links}")
+    print(f"TOTAL_TEACHER_UPDATES={updated_teachers}")
     print(f"TOTAL_SKIPPED={skipped_rows}")
     return 0
 

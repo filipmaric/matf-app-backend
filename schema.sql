@@ -287,6 +287,7 @@ CREATE TABLE student_enrollments (
     semester_id INTEGER NOT NULL,
     subject_id INTEGER,
     group_id INTEGER NOT NULL,
+    is_virtual INTEGER NOT NULL DEFAULT 0 CHECK(is_virtual IN (0, 1)),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(student_username, semester_id, subject_id),
     FOREIGN KEY (student_username) REFERENCES students(username) ON DELETE CASCADE,

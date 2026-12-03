@@ -59,6 +59,7 @@ def test_export_student_enrollments_exports_readable_rows_and_filters(db, tmp_pa
             "subject_module": "I",
             "subject_year": "1",
             "group_name": "1o1",
+            "virtual_course_(*_course)": "",
         },
         {
             "student_username": "student1",
@@ -69,6 +70,7 @@ def test_export_student_enrollments_exports_readable_rows_and_filters(db, tmp_pa
             "subject_module": "I",
             "subject_year": "2",
             "group_name": "2o1",
+            "virtual_course_(*_course)": "",
         },
         {
             "student_username": "student2",
@@ -79,6 +81,7 @@ def test_export_student_enrollments_exports_readable_rows_and_filters(db, tmp_pa
             "subject_module": "I",
             "subject_year": "1",
             "group_name": "1o1",
+            "virtual_course_(*_course)": "",
         },
     ]
 
@@ -101,5 +104,6 @@ def test_export_student_enrollments_exports_readable_rows_and_filters(db, tmp_pa
             "subject_module": "I",
             "subject_year": "1",
             "group_name": "1o1",
+            "virtual_course_(*_course)": "",
         }
     ]

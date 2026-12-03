@@ -679,3 +679,39 @@ def test_import_students_populates_directory(tmp_path, encoding, delimiter):
     assert rows[0]["student_index"] == "1140/2025"
     assert rows[0]["surname"] == "Agildere"
     assert rows[0]["given_name"] == "Fritz Ali"
+
+
+def test_import_students_updates_only_changed_rows(tmp_path):
+    db_path = tmp_path / "students.db"
+    csv_path = tmp_path / "students.csv"
+
+    def write_students(given_name):
+        with csv_path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t")
+            writer.writerow(["Индекс", "Презиме", "Име", "Кориснички налог"])
+            writer.writerow(["1140/2025", "Agildere", given_name, "em251140"])
+
+    command = ["scripts/import/import_students.py", str(db_path), "--csv-file", str(csv_path)]
+    write_students("Fritz Ali")
+    run_script(command)
+
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE student_updates (username TEXT NOT NULL);
+            CREATE TRIGGER log_student_update AFTER UPDATE ON students
+            BEGIN
+                INSERT INTO student_updates (username) VALUES (NEW.username);
+            END;
+            """
+        )
+
+    run_script(command)
+    assert fetch_one(db_path, "SELECT COUNT(*) AS count FROM student_updates")["count"] == 0
+
+    write_students("Fritz")
+    run_script(command)
+    assert fetch_one(db_path, "SELECT COUNT(*) AS count FROM student_updates")["count"] == 1
+    assert fetch_one(
+        db_path, "SELECT given_name FROM students WHERE username = 'em251140'"
+    )["given_name"] == "Fritz"

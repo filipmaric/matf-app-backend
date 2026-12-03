@@ -401,6 +401,7 @@ def _ensure_student_enrollment_schema(conn):
             semester_id INTEGER NOT NULL,
             subject_id INTEGER NOT NULL,
             group_id INTEGER NOT NULL,
+            is_virtual INTEGER NOT NULL DEFAULT 0 CHECK(is_virtual IN (0, 1)),
             updated_at TEXT NOT NULL DEFAULT (datetime('now')),
             UNIQUE(student_username, semester_id, subject_id),
             FOREIGN KEY(student_username) REFERENCES students(username) ON DELETE CASCADE,
@@ -414,6 +415,13 @@ def _ensure_student_enrollment_schema(conn):
             ON student_enrollments(semester_id, subject_id);
         """
     )
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(student_enrollments)")
+    }
+    if "is_virtual" not in columns:
+        conn.execute(
+            "ALTER TABLE student_enrollments ADD COLUMN is_virtual INTEGER NOT NULL DEFAULT 0 CHECK(is_virtual IN (0, 1))"
+        )
     conn.commit()
 
 
@@ -1683,20 +1691,21 @@ def student_identity_for_username(username):
     }
 
 
-def student_enrollment_upsert(student_username, semester_id, subject_id, group_id):
+def student_enrollment_upsert(student_username, semester_id, subject_id, group_id, is_virtual=0):
     """Store one semester-scoped course enrollment for a student."""
     now = _isoformat(_utcnow())
     conn = get_db()
     conn.execute(
         """
         INSERT INTO student_enrollments (
-            student_username, semester_id, subject_id, group_id, updated_at
-        ) VALUES (?, ?, ?, ?, ?)
+            student_username, semester_id, subject_id, group_id, is_virtual, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(student_username, semester_id, subject_id) DO UPDATE SET
             group_id = excluded.group_id,
+            is_virtual = excluded.is_virtual,
             updated_at = excluded.updated_at
         """,
-        (student_username, semester_id, subject_id, group_id, now),
+        (student_username, semester_id, subject_id, group_id, int(bool(is_virtual)), now),
     )
     conn.commit()
 
@@ -1712,6 +1721,7 @@ def student_enrollments_for_student(student_username, semester_id=None):
                    c.id AS course_id,
                    se.subject_id,
                    se.group_id,
+                   se.is_virtual,
                    se.updated_at,
                    s.name AS course_name,
                    c.code AS course_code,
@@ -1735,6 +1745,7 @@ def student_enrollments_for_student(student_username, semester_id=None):
                c.id AS course_id,
                se.subject_id,
                se.group_id,
+               se.is_virtual,
                se.updated_at,
                s.name AS course_name,
                c.code AS course_code,

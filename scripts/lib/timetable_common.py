@@ -4,6 +4,7 @@ import datetime as dt
 import re
 import unicodedata
 from collections import defaultdict
+from functools import lru_cache
 
 from calendar_common import is_schedule_day
 from room_common import TEACHER_OFFICE_ROOM_TYPE
@@ -92,6 +93,97 @@ def normalize_group_name(name: str) -> str:
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     text = re.sub(r"\s+", "", text)
     return text.lower()
+
+
+def split_composite_group(
+    name: str,
+    atomic_groups: set[str] | frozenset[str],
+    module_tokens: set[str] | frozenset[str] = frozenset(),
+    *,
+    aliases: dict[str, tuple[str, ...]] | None = None,
+) -> tuple[str, ...] | None:
+    """Expand a group label, preferring known groups and keeping ties unresolved.
+
+    Pass normalized aliases for labels defined outside the ordinary notation.
+    """
+    normalized = normalize_group_name(name)
+    known = set(filter(None, map(normalize_group_name, atomic_groups)))
+    if aliases and normalized in aliases:
+        return aliases[normalized]
+    if not re.fullmatch(r"[0-9][a-z][a-z0-9]*", normalized):
+        return (normalized,) if normalized in known else None
+
+    tokens = set(map(normalize_group_name, module_tokens)) - {"", "mlm"}
+    if normalized[1:] in tokens:
+        return (normalized,)
+    # A compact all-letter label can be present in the database from an older
+    # import even though its module tokens show that it is composite, such as
+    # 4irm or 4mprs. Do not let that legacy row win as a one-part solution.
+    if normalized in known and normalized[1:].isalpha():
+        known.discard(normalized)
+    module_pattern = "|".join(map(re.escape, sorted(tokens)))
+    suffix_pattern = re.compile(
+        rf"(?:{module_pattern})(?:[0-9]{{1,2}}|[0-9]{{1,3}}[abcv]|[abcv](?:[0-9]{{2}})?)?"
+    )
+    # A single-letter subgroup follows its module (e.g. 3r22a or 3sa22).
+    # Build candidates only from fragments actually present in this label.
+    years = {group[0] for group in known if group[0].isdigit()} | {normalized[0]}
+    inferred = {
+        year + normalized[start:end]
+        for start in range(1, len(normalized))
+        for end in range(start + 1, len(normalized) + 1)
+        if tokens and suffix_pattern.fullmatch(normalized[start:end])
+        for year in years
+    }
+    def is_candidate(group: str) -> bool:
+        if not re.fullmatch(r"[0-9][a-z][a-z0-9]*", group):
+            return False
+        suffix = group[1:]
+        if suffix == "mlm":
+            return False
+        # Schedule labels can themselves be compact lists (e.g. 2pl).
+        # Protect recognized module and subgroup spellings such as 5lm and 2ra.
+        if suffix_pattern.fullmatch(suffix) and tokens:
+            return True
+        return not any(
+            suffix.startswith(token) and suffix[len(token):] in tokens
+            for token in tokens
+        )
+
+    candidates = sorted(filter(is_candidate, known | inferred))
+
+    @lru_cache(maxsize=None)
+    def best_paths(position: int, previous: str = "") -> tuple[tuple[str, ...], ...]:
+        if position == len(normalized):
+            return ((),)
+        best_score = None
+        paths: set[tuple[str, ...]] = set()
+        for candidate in candidates:
+            spellings = [candidate]
+            # Compact spellings omit a shared year or group prefix.
+            if previous and not candidate.startswith(previous):
+                common = 0
+                for left, right in zip(previous, candidate):
+                    if left != right:
+                        break
+                    common += 1
+                if common and common < len(candidate):
+                    spellings.append(candidate[common:])
+            for spelling in spellings:
+                if not normalized.startswith(spelling, position):
+                    continue
+                for tail in best_paths(position + len(spelling), candidate):
+                    path = (candidate,) + tail
+                    score = (sum(group not in known for group in path), len(path))
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        paths.clear()
+                    if score == best_score and len(paths) < 2:
+                        paths.add(path)
+        return tuple(paths)
+
+    paths = best_paths(0)
+    return paths[0] if len(paths) == 1 else None
 
 
 def load_metadata(filename):

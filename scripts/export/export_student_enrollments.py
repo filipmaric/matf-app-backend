@@ -55,7 +55,8 @@ def _build_query(
             s.accreditation AS subject_accreditation,
             s.module AS subject_module,
             s.year AS subject_year,
-            g.name AS group_name
+            g.name AS group_name,
+            se.is_virtual
         FROM student_enrollments se
         JOIN subjects s
           ON s.id = se.subject_id
@@ -109,6 +110,7 @@ def export_student_enrollments(
                     "subject_module",
                     "subject_year",
                     "group_name",
+                    "virtual_course_(*_course)",
                 ]
             )
             for row in rows:
@@ -126,6 +128,7 @@ def export_student_enrollments(
                         row["subject_module"],
                         row["subject_year"],
                         row["group_name"],
+                        "да" if row["is_virtual"] else "",
                     ]
                 )
     finally:

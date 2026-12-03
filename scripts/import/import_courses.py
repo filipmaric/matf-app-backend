@@ -8,7 +8,8 @@ The `code` column is the group code itself.
 The `name` column is derived from all distinct subject names attached to
 that group in columns U onward.
 The importer accepts the courses.xlsx workbook and the CSV
-export produced by backend/scripts/export/export_courses.py.
+export produced by backend/scripts/export/export_courses.py. Hypatia's
+individual-subject TSV updates only the `subjects` table.
 """
 
 from __future__ import annotations
@@ -25,12 +26,29 @@ from pathlib import Path
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from semester_utils import academic_year_label, parse_school_year_start_year, semester_id_for_academic_year_and_season
+from semester_utils import (
+    academic_year_label,
+    parse_school_year_start_year,
+    parse_semester_display_name,
+    semester_id_for_academic_year_and_season,
+)
 
 SHEETS = ("predmeti1sem", "predmeti2sem")
 GROUP_CODE_COLUMN = 2  # B
 SUBJECT_START_COLUMN = 21  # U
 FULLY_ELECTIVE_STATUS = "потпуно изборни"
+HYPATIA_COURSE_CODE_HEADER = "course_code_(subject_code)"
+HYPATIA_SUBJECT_HEADERS = {
+    HYPATIA_COURSE_CODE_HEADER,
+    "course_name_(subject_name)",
+    "course_semester",
+    "subject_code",
+    "subject_name",
+    "subject_accreditation",
+    "subject_module",
+    "subject_year",
+}
+HYPATIA_MODULE_RE = re.compile(r"^[12]([А-ЯЂЈЉЊЋЏ]+)(?:\.0)?\.(\d{2})$", re.IGNORECASE)
 
 
 def normalize_text(value) -> str:
@@ -324,6 +342,60 @@ class SubjectRecord:
     accreditation: int
     module: str
     year: int
+
+
+def is_hypatia_subject_csv(csv_path: Path) -> bool:
+    if csv_path.suffix.lower() != ".csv":
+        return False
+    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+        headers = next(csv.reader(handle, delimiter="\t"), [])
+    return HYPATIA_COURSE_CODE_HEADER in headers
+
+
+def load_hypatia_subjects(csv_path: Path, start_year: int) -> tuple[list[SubjectRecord], int]:
+    subjects: dict[tuple[str, int, str], SubjectRecord] = {}
+    with csv_path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        missing = HYPATIA_SUBJECT_HEADERS - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"Missing Hypatia columns: {', '.join(sorted(missing))}")
+
+        row_count = 0
+        for row_number, row in enumerate(reader, start=2):
+            row_count += 1
+            code = normalize_text(row["subject_code"])
+            name = normalize_text(row["subject_name"])
+            accreditation_text = normalize_text(row["subject_accreditation"])
+            raw_module = normalize_text(row["subject_module"])
+            if not code or not name or not accreditation_text.isdigit():
+                raise ValueError(f"Invalid subject identity at row {row_number}")
+            if code != normalize_text(row[HYPATIA_COURSE_CODE_HEADER]) or name != normalize_text(
+                row["course_name_(subject_name)"]
+            ):
+                raise ValueError(f"Course and subject differ at row {row_number}")
+
+            semester = parse_semester_display_name(row["course_semester"])
+            if semester is None or semester[0] != start_year:
+                raise ValueError(f"Invalid course semester at row {row_number}: {row['course_semester']!r}")
+
+            module_match = HYPATIA_MODULE_RE.fullmatch(raw_module)
+            accreditation = int(accreditation_text)
+            if module_match is None or accreditation % 100 != int(module_match[2]):
+                raise ValueError(f"Invalid subject module at row {row_number}: {raw_module!r}")
+            module = module_match[1]
+            year = parse_subject_year(row["subject_year"])
+            key = (code, accreditation, module)
+            previous = subjects.get(key)
+            if previous is not None:
+                if previous.name != name or (previous.year and year and previous.year != year):
+                    raise ValueError(f"Conflicting subject data at row {row_number}: {key}")
+                if previous.year:
+                    continue
+            subjects[key] = SubjectRecord(code, name, accreditation, module, year)
+
+    if not subjects:
+        raise ValueError(f"No subjects found in {csv_path}")
+    return list(subjects.values()), row_count
 
 
 @dataclass(frozen=True)
@@ -667,6 +739,38 @@ def upsert_subjects(
     return ids
 
 
+def upsert_hypatia_subjects(
+    conn: sqlite3.Connection, subjects: list[SubjectRecord]
+) -> tuple[int, int, int]:
+    inserted = updated = unchanged = 0
+    with conn:
+        cur = conn.cursor()
+        for subject in subjects:
+            row = cur.execute(
+                "SELECT id, name, year FROM subjects WHERE code = ? AND accreditation = ? AND module = ?",
+                (subject.code, subject.accreditation, subject.module),
+            ).fetchone()
+            if row is None:
+                cur.execute(
+                    "INSERT INTO subjects (code, name, accreditation, module, year) VALUES (?, ?, ?, ?, ?)",
+                    (subject.code, subject.name, subject.accreditation, subject.module, subject.year),
+                )
+                inserted += 1
+                continue
+
+            subject_id, existing_name, existing_year = row
+            year = subject.year or int(existing_year)
+            if existing_name == subject.name and int(existing_year) == year:
+                unchanged += 1
+                continue
+            cur.execute(
+                "UPDATE subjects SET name = ?, year = ? WHERE id = ?",
+                (subject.name, year, subject_id),
+            )
+            updated += 1
+    return inserted, updated, unchanged
+
+
 def sync_course_subjects(
     conn: sqlite3.Connection,
     records: list[CourseGroupRecord],
@@ -869,14 +973,14 @@ def ensure_required_tables(conn: sqlite3.Connection, schema_path: Path) -> None:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Import subjects, courses, and course groups from courses.xlsx or the exported CSV."
+        description="Import course groups from courses.xlsx/exported CSV, or individual subjects from Hypatia TSV."
     )
     parser.add_argument(
         "--input",
         "--workbook",
         dest="input",
         required=True,
-        help="Path to courses.xlsx or exported courses CSV",
+        help="Path to courses.xlsx, exported courses CSV, or Hypatia subjects TSV",
     )
     parser.add_argument(
         "--year",
@@ -916,6 +1020,33 @@ def main(argv=None) -> int:
     if start_year is None:
         print(f"Invalid year: {args.year!r}", file=sys.stderr)
         return 2
+
+    if is_hypatia_subject_csv(input_path):
+        if args.csv_output:
+            print("--csv-output is not supported for Hypatia subject imports", file=sys.stderr)
+            return 2
+        subjects, source_rows = load_hypatia_subjects(input_path, start_year)
+        if args.dry_run:
+            print("MODE=SUBJECTS_ONLY")
+            print(f"SOURCE_ROWS={source_rows}")
+            print(f"SUBJECTS={len(subjects)}")
+            return 0
+
+        conn = sqlite3.connect(database_path)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON;")
+            ensure_schema(conn, schema_path)
+            inserted, updated, unchanged = upsert_hypatia_subjects(conn, subjects)
+        finally:
+            conn.close()
+        print("MODE=SUBJECTS_ONLY")
+        print(f"YEAR={start_year}")
+        print(f"SOURCE_ROWS={source_rows}")
+        print(f"SUBJECTS={len(subjects)}")
+        print(f"INSERTED={inserted}")
+        print(f"UPDATED={updated}")
+        print(f"UNCHANGED={unchanged}")
+        return 0
 
     conn = sqlite3.connect(database_path)
     try:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -14,23 +15,65 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import db as mydb
-from semester_utils import parse_semester_display_name
+from scripts.lib.timetable_common import normalize_group_name, split_composite_group
+from semester_utils import (
+    academic_year_label,
+    parse_academic_year_label,
+    parse_school_year_start_year,
+    parse_semester_display_name,
+    semester_id_for_academic_year_and_season,
+)
 
 
 REQUIRED_HEADERS = {
     "student_username",
-    "semester_name",
     "subject_code",
-    "subject_name",
     "subject_accreditation",
     "subject_module",
-    "subject_year",
     "group_name",
+}
+
+SEMESTER_ALIASES = {
+    "1": "јесењи",
+    "јесењи": "јесењи",
+    "jesenji": "јесењи",
+    "fall": "јесењи",
+    "autumn": "јесењи",
+    "2": "пролећни",
+    "пролећни": "пролећни",
+    "prolecni": "пролећни",
+    "spring": "пролећни",
+}
+
+HYPATIA_MODULE_RE = re.compile(r"^[12]([А-ЯЂЈЉЊЋЏ]+)\.(\d{2})$", re.IGNORECASE)
+UNSUPPORTED_HYPATIA_SUBJECT_CODES = {
+    "МАСС1.07",
+    "МАСС1.08",
+    "МАССИ2.02",
+    "МАССИ2.03",
+    "МАССИ2.04",
+    "МАССИ2.09",
+}
+VIRTUAL_COLUMN = "virtual_course_(*_course)"
+GROUP_ALIASES = {
+    "5mmlk": ("5m", "5l", "5lm"),
+    "5mlk": ("5l", "5lm"),
 }
 
 
 def _normalize(value):
     return (value or "").strip()
+
+
+def _parse_virtual_flag(value):
+    normalized = _normalize(value).casefold()
+    if not normalized:
+        return 0
+    if normalized in {"1", "da", "да", "јесте", "yes", "true", "x", "*"}:
+        return 1
+    if normalized in {"0", "ne", "не", "није", "no", "false"}:
+        return 0
+    raise ValueError(f"invalid virtual flag: {value!r}")
 
 
 def _record_skip(row_number, reason):
@@ -50,33 +93,23 @@ def _resolve_student_username(cur, raw_value):
     return row[0]
 
 
-def _resolve_semester_id(cur, raw_value):
-    value = _normalize(raw_value)
-    if not value:
-        raise ValueError("semester_name is required")
-    if value.isdigit():
-        row = cur.execute(
-            "SELECT id FROM semesters WHERE id = ?",
-            (int(value),),
-        ).fetchone()
-        if row is None:
-            raise ValueError(f"unknown semester id {value}")
-        return int(row[0])
-    parsed = parse_semester_display_name(value)
-    if parsed is None:
-        raise ValueError(f"unknown semester label: {value}")
-    academic_year_start, season = parsed
-    row = cur.execute(
-        """
-        SELECT id
-        FROM semesters
-        WHERE academic_year_start = ? AND season = ?
-        """,
-        (academic_year_start, season),
-    ).fetchone()
-    if row is None:
-        raise ValueError(f"unknown semester label: {value}")
-    return int(row[0])
+def _resolve_academic_year(value):
+    start_year = parse_school_year_start_year(value)
+    if start_year is None:
+        start_year = parse_academic_year_label(value)
+    if start_year is None:
+        raise ValueError(f"Invalid academic year: {value!r}")
+    return academic_year_label(start_year)
+
+
+def _resolve_semester(value):
+    normalized = _normalize(value).casefold()
+    if normalized == "all":
+        return ("јесењи", "пролећни")
+    season = SEMESTER_ALIASES.get(normalized)
+    if season is None:
+        raise ValueError(f"Invalid semester: {value!r}")
+    return (season,)
 
 
 def _resolve_subject_id(cur, code, accreditation, module):
@@ -89,6 +122,14 @@ def _resolve_subject_id(cur, code, accreditation, module):
         raise ValueError("subject_accreditation is required")
     if not module_value:
         raise ValueError("subject_module is required")
+
+    hypatia_module = HYPATIA_MODULE_RE.fullmatch(module_value)
+    if hypatia_module is not None:
+        if not accreditation_value.isdigit() or int(accreditation_value) % 100 != int(hypatia_module[2]):
+            raise ValueError(
+                f"module {module_value} does not match accreditation {accreditation_value}"
+            )
+        module_value = hypatia_module[1]
 
     rows = cur.execute(
         """
@@ -113,78 +154,279 @@ def _resolve_subject_id(cur, code, accreditation, module):
     return subject_ids[0]
 
 
-def _resolve_group_id(cur, raw_value):
+def _canonical_module(value):
+    module = _normalize(value)
+    match = HYPATIA_MODULE_RE.fullmatch(module)
+    return match.group(1) if match else module
+
+
+def _group_module_matches(group_name, group_module, subject_module):
+    wanted = normalize_group_name(subject_module)
+    if not wanted:
+        return True
+    modules = {
+        normalize_group_name(part)
+        for part in re.split(r"[,;/]", _normalize(group_module))
+        if normalize_group_name(part)
+    }
+    if wanted in modules:
+        return True
+
+    # Existing databases may store the short module letter in groups.module,
+    # while the CSV uses Hypatia's full module code. The group suffix is the
+    # authoritative spelling for that case, for example 5lm -> МЛМ.
+    suffix = re.sub(r"^\d+", "", normalize_group_name(group_name))
+    wanted_suffix = wanted[1:] if wanted.startswith("m") and len(wanted) > 1 else wanted
+    if not modules and suffix.startswith("o"):
+        return True
+    return bool(wanted_suffix and suffix.startswith(wanted_suffix))
+
+
+def _group_tokens(cur):
+    tokens = {"af", "ai", "i", "l", "lm", "m", "o", "p", "r", "s"}
+    for row in cur.execute("SELECT module FROM groups WHERE module IS NOT NULL"):
+        for value in re.split(r"[,;/]", row[0] or ""):
+            token = normalize_group_name(value)
+            if not token:
+                continue
+            tokens.add(token)
+            if token.startswith("m") and len(token) > 1:
+                tokens.add(token[1:])
+    return tokens
+
+
+def _resolve_group_id(
+    cur,
+    raw_value,
+    *,
+    subject_module="",
+    subject_accreditation="",
+    subject_year="",
+    student_atomic_groups="",
+):
     value = _normalize(raw_value)
     if not value:
         raise ValueError("group_name is required")
-    row = cur.execute(
-        "SELECT id FROM groups WHERE name = ?",
-        (value,),
-    ).fetchone()
-    if row is None:
-        raise ValueError(f"unknown group {value}")
-    return int(row[0])
+    normalized_value = normalize_group_name(value)
+    rows = cur.execute(
+        "SELECT id, name, study_year, module, accreditation FROM groups"
+    ).fetchall()
+    by_name = {normalize_group_name(row["name"]): row for row in rows}
+    known_names = set(by_name)
+    candidates = split_composite_group(
+        normalized_value,
+        known_names,
+        _group_tokens(cur),
+        aliases=GROUP_ALIASES,
+    )
+    if candidates is None:
+        if normalized_value in by_name:
+            candidates = (normalized_value,)
+        else:
+            raise ValueError(f"unknown or ambiguous group {value}")
+
+    requested_year = _normalize(subject_year)
+    requested_year_value = (
+        int(requested_year) if requested_year.isdigit() and int(requested_year) > 0 else None
+    )
+    requested_accreditation = _normalize(subject_accreditation)
+    requested_module = _canonical_module(subject_module)
+    atomic_from_row = {
+        normalize_group_name(part)
+        for part in re.split(r"[,;|]", student_atomic_groups or "")
+        if normalize_group_name(part)
+    }
+
+    matches = []
+    for candidate in candidates:
+        row = by_name.get(candidate)
+        if row is None:
+            continue
+        if requested_year_value is not None and row["study_year"] not in (
+            None,
+            "",
+            requested_year_value,
+        ):
+            continue
+        if not _group_module_matches(row["name"], row["module"], requested_module):
+            continue
+        if requested_accreditation and row["accreditation"] not in (
+            None,
+            "",
+            int(requested_accreditation) if requested_accreditation.isdigit() else requested_accreditation,
+        ):
+            continue
+        matches.append(row)
+
+    if atomic_from_row:
+        preferred = [row for row in matches if normalize_group_name(row["name"]) in atomic_from_row]
+        if len(preferred) == 1:
+            return int(preferred[0]["id"])
+        if preferred:
+            matches = preferred
+    if len(matches) == 1:
+        return int(matches[0]["id"])
+    if not matches and normalized_value in by_name:
+        return int(by_name[normalized_value]["id"])
+    if not matches:
+        raise ValueError(
+            f"no atomic group matches {value}: module={subject_module} "
+            f"accreditation={subject_accreditation} year={subject_year}"
+        )
+    raise ValueError(
+        f"ambiguous atomic group {value}: "
+        + ", ".join(row["name"] for row in matches)
+    )
 
 
-def _load_desired_rows(csv_path):
+def _load_desired_rows(csv_path, require_semester_name):
     with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        fieldnames = {str(name).strip() for name in (reader.fieldnames or [])}
-        missing = sorted(REQUIRED_HEADERS - fieldnames)
+        required = REQUIRED_HEADERS | ({"semester_name"} if require_semester_name else set())
+        candidates = []
+        for delimiter in (",", "\t"):
+            handle.seek(0)
+            fieldnames = {
+                str(name).strip()
+                for name in next(csv.reader(handle, delimiter=delimiter), [])
+            }
+            candidates.append((delimiter, fieldnames))
+        delimiter, fieldnames = max(
+            candidates, key=lambda candidate: len(required & candidate[1])
+        )
+        missing = sorted(required - fieldnames)
         if missing:
             raise ValueError(
                 f"{csv_path.name} is missing required columns: {', '.join(missing)}"
             )
+        handle.seek(0)
+        reader = csv.DictReader(handle, delimiter=delimiter)
         return list(reader)
 
 
-def _collect_desired_rows(cur, rows):
+def _resolve_row_semester_id(raw_value, start_year, semester_ids_by_season):
+    value = _normalize(raw_value)
+    parsed = parse_semester_display_name(value)
+    if parsed is not None:
+        row_year, season = parsed
+        if row_year != start_year:
+            raise ValueError(f"semester_name {value!r} is outside the selected academic year")
+        season = season.casefold()
+    else:
+        season = SEMESTER_ALIASES.get(value.casefold())
+        if season is None:
+            raise ValueError(f"invalid semester_name {value!r}")
+
+    semester_id = semester_ids_by_season.get(season)
+    if semester_id is None:
+        raise ValueError(f"unknown semester for academic year: {season}")
+    return semester_id
+
+
+def _collect_desired_rows(cur, rows, fixed_semester_id, start_year, semester_ids_by_season):
     desired_rows = []
     skipped_rows = 0
+    ignored_rows = []
+    blocked_subject_ids = set()
+    seen_semester_ids = set()
     for row_number, row in enumerate(rows, start=2):
+        subject_id = None
         normalized = {
             str(key).strip(): value
             for key, value in row.items()
             if key is not None
         }
         try:
+            semester_id = fixed_semester_id
+            if semester_id is None:
+                semester_id = _resolve_row_semester_id(
+                    normalized.get("semester_name"), start_year, semester_ids_by_season
+                )
+            seen_semester_ids.add(semester_id)
+            subject_code = _normalize(normalized.get("subject_code"))
+            accreditation = _normalize(normalized.get("subject_accreditation"))
+            module = _normalize(normalized.get("subject_module"))
+            is_virtual = _parse_virtual_flag(normalized.get(VIRTUAL_COLUMN))
+            if (
+                accreditation == "2023"
+                and module == "ЕМ - МАСС.23"
+                and subject_code in UNSUPPORTED_HYPATIA_SUBJECT_CODES
+            ):
+                _record_skip(row_number, f"unsupported subject module {module}")
+                ignored_rows.append(
+                    (_normalize(normalized.get("student_username")), semester_id, subject_code, accreditation)
+                )
+                continue
+            subject_id = _resolve_subject_id(
+                cur,
+                subject_code,
+                accreditation,
+                module,
+            )
             student_username = _resolve_student_username(
                 cur, normalized.get("student_username")
             )
-            semester_id = _resolve_semester_id(cur, normalized.get("semester_name"))
-            subject_id = _resolve_subject_id(
+            group_id = _resolve_group_id(
                 cur,
-                normalized.get("subject_code"),
-                normalized.get("subject_accreditation"),
-                normalized.get("subject_module"),
+                normalized.get("group_name"),
+                subject_module=module,
+                subject_accreditation=accreditation,
+                subject_year=normalized.get("subject_year"),
+                student_atomic_groups=normalized.get("student_module_atomic_groups"),
             )
-            group_id = _resolve_group_id(cur, normalized.get("group_name"))
             desired_rows.append(
                 (
                     student_username,
                     semester_id,
                     subject_id,
                     group_id,
+                    is_virtual,
                 )
             )
         except ValueError as exc:
+            if "subject_id" in locals() and subject_id is not None:
+                blocked_subject_ids.add(subject_id)
             _record_skip(row_number, str(exc))
             skipped_rows += 1
-    return desired_rows, skipped_rows
+        finally:
+            subject_id = None
+    return desired_rows, skipped_rows, ignored_rows, blocked_subject_ids, seen_semester_ids
 
 
-def _load_existing_rows(cur):
+def _existing_keys_for_ignored_rows(cur, ignored_rows):
+    protected_keys = set()
+    for username, semester_id, code, accreditation in set(ignored_rows):
+        rows = cur.execute(
+            """
+            SELECT se.student_username, se.semester_id, se.subject_id
+            FROM student_enrollments se
+            JOIN subjects s ON s.id = se.subject_id
+            WHERE se.student_username = ? AND se.semester_id = ?
+              AND s.code = ? AND CAST(s.accreditation AS TEXT) = ?
+            """,
+            (username, semester_id, code, accreditation),
+        ).fetchall()
+        protected_keys.update(
+            (str(row[0]), int(row[1]), int(row[2])) for row in rows
+        )
+    return protected_keys
+
+
+def _load_existing_rows(cur, semester_ids):
+    placeholders = ", ".join("?" for _ in semester_ids)
     rows = cur.execute(
-        """
-        SELECT id, student_username, semester_id, subject_id, group_id
+        f"""
+        SELECT id, student_username, semester_id, subject_id, group_id, is_virtual
         FROM student_enrollments
+        WHERE semester_id IN ({placeholders})
         ORDER BY id
-        """
+        """,
+        semester_ids,
     ).fetchall()
     return {
         (str(row["student_username"]), int(row["semester_id"]), int(row["subject_id"])): (
             int(row["id"]),
             int(row["group_id"]),
+            int(row["is_virtual"]),
         )
         for row in rows
     }
@@ -193,12 +435,41 @@ def _load_existing_rows(cur):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Import student enrollments from CSV.")
     parser.add_argument("database", help="SQLite database path")
-    parser.add_argument("csv_file", help="CSV file to import")
+    parser.add_argument(
+        "csv_files", nargs="+",
+        help="CSV files; with --semester all, fall CSV then spring CSV",
+    )
+    parser.add_argument(
+        "--academic-year", required=True, help="Academic year, e.g. 2026 or 2026/27"
+    )
+    parser.add_argument(
+        "--semester",
+        help="1/jesenji, 2/prolecni, or all; if omitted, use semester_name in each CSV row",
+    )
+    parser.add_argument(
+        "--partial", action="store_true",
+        help="Import resolvable rows without deleting existing enrollments",
+    )
+    parser.add_argument(
+        "--sync-existing-subjects", action="store_true",
+        help="Fully sync subjects whose source rows all resolve; leave unknown or blocked subjects untouched",
+    )
     args = parser.parse_args(argv)
 
-    csv_path = Path(args.csv_file).expanduser()
-    if not csv_path.exists():
-        print(f"CSV file not found: {csv_path}")
+    try:
+        academic_year = _resolve_academic_year(args.academic_year)
+        start_year = parse_academic_year_label(academic_year)
+        seasons = _resolve_semester(args.semester) if args.semester else None
+        if seasons is not None and len(args.csv_files) != len(seasons):
+            raise ValueError(
+                f"{args.semester} requires {len(seasons)} CSV file(s)"
+            )
+        csv_paths = [Path(name).expanduser() for name in args.csv_files]
+        for csv_path in csv_paths:
+            if not csv_path.exists():
+                raise FileNotFoundError(f"CSV file not found: {csv_path}")
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
     conn = sqlite3.connect(args.database)
@@ -209,49 +480,103 @@ def main(argv=None):
             mydb.ensure_timetable_revision_schema(conn)
             cur = conn.cursor()
 
-            raw_rows = _load_desired_rows(csv_path)
-            desired_rows, skipped_rows = _collect_desired_rows(cur, raw_rows)
-            desired_keys = list(dict.fromkeys(desired_rows))
-            desired_key_set = set(desired_keys)
-            existing_rows = _load_existing_rows(cur)
-            existing_key_set = set(existing_rows.keys())
+            semester_ids_by_season = {
+                season: semester_id_for_academic_year_and_season(cur, academic_year, season)
+                for season in ("јесењи", "пролећни")
+            }
+            desired_rows = []
+            skipped_rows = 0
+            ignored_rows = []
+            blocked_subject_ids = set()
+            seen_semester_ids = set()
+            for index, csv_path in enumerate(csv_paths):
+                season = seasons[index] if seasons is not None else None
+                semester_id = semester_ids_by_season[season] if season else None
+                if season and semester_id is None:
+                    raise ValueError(f"Unknown semester: {academic_year}. {season}")
+                raw_rows = _load_desired_rows(csv_path, require_semester_name=seasons is None)
+                if not raw_rows:
+                    raise ValueError(f"{csv_path} has no data rows")
+                parsed_rows, skipped, ignored, blocked, seen_semesters = _collect_desired_rows(
+                    cur, raw_rows, semester_id, start_year, semester_ids_by_season
+                )
+                desired_rows.extend(parsed_rows)
+                skipped_rows += skipped
+                ignored_rows.extend(ignored)
+                blocked_subject_ids.update(blocked)
+                seen_semester_ids.update(seen_semesters)
+            if skipped_rows and not (args.partial or args.sync_existing_subjects):
+                raise ValueError(f"{skipped_rows} rows could not be resolved; no enrollments changed")
+            if not desired_rows:
+                raise ValueError("No resolvable enrollment rows; no enrollments changed")
+
+            semester_ids = sorted(seen_semester_ids or {row[1] for row in desired_rows})
+
+            desired_by_key = {}
+            for student_username, semester_id, subject_id, group_id, is_virtual in desired_rows:
+                key = (student_username, semester_id, subject_id)
+                previous = desired_by_key.setdefault(key, (group_id, is_virtual))
+                if previous != (group_id, is_virtual):
+                    raise ValueError(f"Conflicting groups for enrollment {key}")
+
+            if args.sync_existing_subjects:
+                desired_by_key = {
+                    key: enrollment_values
+                    for key, enrollment_values in desired_by_key.items()
+                    if key[2] not in blocked_subject_ids
+                }
+                sync_subject_ids = {key[2] for key in desired_by_key}
+            else:
+                sync_subject_ids = set()
+
+            existing_rows = _load_existing_rows(cur, semester_ids)
+            protected_keys = _existing_keys_for_ignored_rows(cur, ignored_rows)
 
             inserted_rows = 0
             updated_rows = 0
             deleted_rows = 0
             unchanged_rows = 0
 
-            for key, (existing_id, existing_group_id) in existing_rows.items():
-                if key not in desired_key_set:
+            for key, (existing_id, existing_group_id, existing_is_virtual) in existing_rows.items():
+                should_delete = (
+                    not args.partial
+                    and key not in desired_by_key
+                    and key not in protected_keys
+                    and (
+                        not args.sync_existing_subjects
+                        or key[2] in sync_subject_ids
+                    )
+                )
+                if should_delete:
                     cur.execute(
                         "DELETE FROM student_enrollments WHERE id = ?",
                         (existing_id,),
                     )
                     deleted_rows += 1
 
-            for student_username, semester_id, subject_id, group_id in desired_keys:
+            for (student_username, semester_id, subject_id), (group_id, is_virtual) in desired_by_key.items():
                 existing_entry = existing_rows.get((student_username, semester_id, subject_id))
                 if existing_entry is None:
                     cur.execute(
                         """
                         INSERT INTO student_enrollments (
-                            student_username, semester_id, subject_id, group_id
-                        ) VALUES (?, ?, ?, ?)
+                            student_username, semester_id, subject_id, group_id, is_virtual
+                        ) VALUES (?, ?, ?, ?, ?)
                         """,
-                        (student_username, semester_id, subject_id, group_id),
+                        (student_username, semester_id, subject_id, group_id, is_virtual),
                     )
                     inserted_rows += 1
                     continue
 
-                existing_id, existing_group_id = existing_entry
-                if existing_group_id != group_id:
+                existing_id, existing_group_id, existing_is_virtual = existing_entry
+                if existing_group_id != group_id or existing_is_virtual != is_virtual:
                     cur.execute(
                         """
                         UPDATE student_enrollments
-                        SET group_id = ?, updated_at = datetime('now')
+                        SET group_id = ?, is_virtual = ?, updated_at = datetime('now')
                         WHERE id = ?
                         """,
-                        (group_id, existing_id),
+                        (group_id, is_virtual, existing_id),
                     )
                     updated_rows += 1
                 else:
@@ -261,7 +586,8 @@ def main(argv=None):
             "Synced student enrollments: "
             f"{inserted_rows} inserted, {updated_rows} updated, "
             f"{deleted_rows} deleted, {unchanged_rows} unchanged, "
-            f"{skipped_rows} skipped from {csv_path}."
+            f"{skipped_rows + len(ignored_rows)} skipped from "
+            f"{', '.join(str(path) for path in csv_paths)}."
         )
         return 0
     except Exception as exc:

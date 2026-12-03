@@ -594,3 +594,59 @@ def test_import_course_groups_merges_requires_computers_from_duplicate_csv_rows(
     assert rows == [
         {"code": "C1", "name": "Course One", "semester": 3, "requires_computers": 1},
     ]
+
+
+def test_import_courses_accepts_hypatia_subject_tsv_without_changing_course_groups(tmp_path):
+    db_path = tmp_path / "courses.db"
+    csv_path = tmp_path / "courses_2026_1.csv"
+    init_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO courses (name, code, semester) VALUES (?, ?, ?)",
+            ("Keep course", "KEEP", 3),
+        )
+        subject_id = conn.execute(
+            "INSERT INTO subjects (code, name, accreditation, module, year) VALUES (?, ?, ?, ?, ?)",
+            ("S-OLD", "Old name", 2015, "АФ", 1),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO course_subjects (course_code, subject_id) VALUES (?, ?)",
+            ("KEEP", subject_id),
+        )
+
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t")
+        writer.writerow([
+            "course_code_(subject_code)", "course_name_(subject_name)",
+            "course_semester", "subject_code", "subject_name",
+            "subject_accreditation", "subject_module", "subject_year",
+        ])
+        writer.writerow(["S-OLD", "Updated name", "2026/27. јесењи", "S-OLD", "Updated name", "2015", "1АФ.15", "2"])
+        writer.writerow(["S-NEW", "New subject", "2026/27. јесењи", "S-NEW", "New subject", "2015", "1МЛ.0.15", "0"])
+        writer.writerow(["S-NEW", "New subject", "2026/27. јесењи", "S-NEW", "New subject", "2015", "1МЛ.0.15", "3"])
+
+    args = [
+        "scripts/import/import_courses.py", "--year", "2026", "--input", str(csv_path),
+        "--database", str(db_path), "--schema", str(REPO_ROOT / "schema.sql"),
+    ]
+    result = run_script(args)
+    assert "MODE=SUBJECTS_ONLY" in result.stdout
+    assert "SOURCE_ROWS=3" in result.stdout
+    assert "SUBJECTS=2" in result.stdout
+    assert "INSERTED=1" in result.stdout
+    assert "UPDATED=1" in result.stdout
+    assert [dict(row) for row in fetch_all(
+        db_path, "SELECT code, name, accreditation, module, year FROM subjects ORDER BY code"
+    )] == [
+        {"code": "S-NEW", "name": "New subject", "accreditation": 2015, "module": "МЛ", "year": 3},
+        {"code": "S-OLD", "name": "Updated name", "accreditation": 2015, "module": "АФ", "year": 2},
+    ]
+    assert [tuple(row) for row in fetch_all(
+        db_path, "SELECT course_code, subject_id FROM course_subjects"
+    )] == [("KEEP", subject_id)]
+    assert [row["code"] for row in fetch_all(db_path, "SELECT code FROM courses")] == ["KEEP"]
+
+    result = run_script(args)
+    assert "INSERTED=0" in result.stdout
+    assert "UPDATED=0" in result.stdout
+    assert "UNCHANGED=2" in result.stdout

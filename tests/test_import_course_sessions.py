@@ -16,6 +16,9 @@ from lib.timetable_common import normalize_group_name
 load_workbook_rows = importlib.import_module(
     "scripts.import.import_course_sessions"
 ).load_workbook_rows
+load_csv_rows = importlib.import_module(
+    "scripts.import.import_course_sessions"
+).load_csv_rows
 lookup_teacher_id = importlib.import_module(
     "scripts.import.import_course_sessions"
 ).lookup_teacher_id
@@ -58,6 +61,34 @@ def test_workbook_import_merges_regular_and_empty_groups(tmp_path):
     assert "3af" in row.group_names
     assert "4ai" in row.group_names
     assert len(row.group_names) == len(set(row.group_names))
+
+
+def test_new_hypatia_tsv_is_detected_and_maps_virtual_flag(tmp_path):
+    csv_path = tmp_path / "courseSessions_2026_1.csv"
+    csv_path.write_text(
+        "\t".join(
+            [
+                "teacher_name", "course_code_(subject_code)",
+                "course_name_(subject_name)", "semester_name", "type",
+                "group_names", "virtual_course_(*_course)",
+            ]
+        )
+        + "\n"
+        + "\t".join(
+            ["Наставник", "М1.01", "Анализа", "2026/27. јесењи", "п", "1а", "да"]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    rows = load_csv_rows(csv_path)
+
+    assert len(rows) == 1
+    assert rows[0].course_code == "М1.01"
+    assert rows[0].course_name == "Анализа"
+    assert rows[0].group_names == ("1a",)
+    assert rows[0].is_virtual is True
+    assert rows[0].is_hypatia is True
 
 
 def test_three_part_teacher_name_falls_back_to_two_name_match():
@@ -394,3 +425,93 @@ def test_import_course_sessions_uses_placeholder_for_unknown_teacher(tmp_path):
     assert row["name"] == "Непознат наставник"
     assert row["username"] == "unknown.teacher"
     assert row["group_name"] == "1o4"
+
+
+def test_preserve_existing_updates_teacher_when_only_teacher_changes(tmp_path):
+    db_path = tmp_path / "course_sessions.db"
+    csv_path = tmp_path / "course_sessions.csv"
+    init_db(db_path)
+    csv_path.write_text(
+        "\n".join(
+            [
+                "teacher_name,course_code,semester_name,type,group_names",
+                "New Teacher,NM1,2026/27. јесењи,в,1o4",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            conn.execute(
+                "INSERT INTO teachers (name, username) VALUES (?, ?)",
+                ("New Teacher", "new.teacher"),
+            )
+            conn.execute(
+                "INSERT INTO courses (name, code, semester) VALUES (?, ?, ?)",
+                ("Known Course", "NM1", 3),
+            )
+            conn.execute(
+                "INSERT INTO groups (name, description) VALUES (?, NULL)",
+                ("1o4",),
+            )
+            conn.execute(
+                """
+                INSERT INTO course_sessions (course_id, teacher_id, semester_id, type)
+                VALUES (
+                    (SELECT id FROM courses WHERE code = 'NM1'),
+                    (SELECT id FROM teachers WHERE username = 'old.teacher'),
+                    (SELECT id FROM semesters WHERE academic_year_start = 2026 AND season = 'јесењи'),
+                    'в'
+                )
+                """
+            )
+            session_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO session_groups (session_id, group_id)
+                VALUES (?, (SELECT id FROM groups WHERE name = '1o4'))
+                """,
+                (session_id,),
+            )
+    finally:
+        conn.close()
+
+    result = run_script(
+        [
+            "scripts/import/import_course_sessions.py",
+            "--year",
+            "2026",
+            "--database",
+            str(db_path),
+            "--source",
+            str(csv_path),
+            "--schema",
+            str(REPO_ROOT / "schema.sql"),
+            "--preserve-existing",
+        ]
+    )
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT cs.id, t.username, g.name AS group_name
+            FROM course_sessions cs
+            JOIN teachers t ON t.id = cs.teacher_id
+            JOIN session_groups sg ON sg.session_id = cs.id
+            JOIN groups g ON g.id = sg.group_id
+            WHERE cs.course_id = (SELECT id FROM courses WHERE code = 'NM1')
+            """
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert len(rows) == 1
+    assert rows[0]["id"] == session_id
+    assert rows[0]["username"] == "new.teacher"
+    assert rows[0]["group_name"] == "1o4"
+    assert "TOTAL_IMPORTED=0" in result.stdout
+    assert "TOTAL_TEACHER_UPDATES=1" in result.stdout

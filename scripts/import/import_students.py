@@ -114,6 +114,9 @@ def main(argv=None):
                         student_index = excluded.student_index,
                         surname = excluded.surname,
                         given_name = excluded.given_name
+                    WHERE students.student_index IS NOT excluded.student_index
+                       OR students.surname IS NOT excluded.surname
+                       OR students.given_name IS NOT excluded.given_name
                     """,
                     (
                         student["username"],
