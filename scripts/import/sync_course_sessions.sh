@@ -27,7 +27,7 @@ for semester in 1 2; do
     wget --no-verbose \
         --header="ApiKey: $COURSE_SESSIONS_API_KEY" \
         -O "$tmp_dir/courseSessions_${year}_${semester}.csv" \
-        "https://hypatia.matf.bg.ac.rs:10001/StudInfo/scripts/grupe/izvozCSV?godina=${year}&semestar=${semester}&skipOutputProcessing"
+        "https://hypatia.matf.bg.ac.rs:10001/StudInfo/scripts/kursevi/izvozCSVCourseSessions?godina=${year}&semestar=${semester}&skipOutputProcessing"
     test -s "$tmp_dir/courseSessions_${year}_${semester}.csv"
 done
 
