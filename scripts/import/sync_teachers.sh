@@ -12,7 +12,7 @@ source "$ENV_FILE"
 : "${DATABASE_PATH:?Set DATABASE_PATH in $ENV_FILE}"
 
 mkdir -p "$DATA_DIR"
-tmp_file="$(mktemp "$DATA_DIR/.aktivniNastavnici-import.XXXXXX.csv")"
+tmp_file="$(mktemp "$DATA_DIR/.teachers-import.XXXXXX.csv")"
 cleanup() { rm -f "$tmp_file"; }
 trap cleanup EXIT
 
@@ -32,6 +32,6 @@ sqlite3 "$DATABASE_PATH" ".backup '$backup_file'"
     --database "$DATABASE_PATH" \
     --schema "$APP_DIR/schema.sql"
 
-mv "$tmp_file" "$DATA_DIR/aktivniNastavnici.csv"
+mv "$tmp_file" "$DATA_DIR/teachers.csv"
 
 printf 'Database backup: %s\n' "$backup_file"
