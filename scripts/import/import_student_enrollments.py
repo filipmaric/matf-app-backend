@@ -207,6 +207,14 @@ def _group_tokens(cur):
     return tokens
 
 
+def _build_group_context(cur):
+    rows = cur.execute(
+        "SELECT id, name, study_year, module, accreditation FROM groups"
+    ).fetchall()
+    by_name = {normalize_group_name(row["name"]): row for row in rows}
+    return by_name, set(by_name), _group_tokens(cur)
+
+
 def _resolve_group_id(
     cur,
     raw_value,
@@ -216,16 +224,15 @@ def _resolve_group_id(
     subject_year="",
     student_atomic_groups="",
     student_index="",
+    group_context=None,
 ):
     value = _normalize(raw_value)
     if not value:
         raise ValueError("group_name is required")
     normalized_value = normalize_group_name(value)
-    rows = cur.execute(
-        "SELECT id, name, study_year, module, accreditation FROM groups"
-    ).fetchall()
-    by_name = {normalize_group_name(row["name"]): row for row in rows}
-    known_names = set(by_name)
+    if group_context is None:
+        group_context = _build_group_context(cur)
+    by_name, known_names, group_tokens = group_context
     atomic_from_row = {
         normalize_group_name(part)
         for part in re.split(r"[,;|]", student_atomic_groups or "")
@@ -234,7 +241,7 @@ def _resolve_group_id(
     candidates = split_composite_group(
         normalized_value,
         known_names,
-        _group_tokens(cur),
+        group_tokens,
         aliases=GROUP_ALIASES,
     )
     if candidates is None:
@@ -367,12 +374,27 @@ def _resolve_row_semester_id(raw_value, start_year, semester_ids_by_season):
     return semester_id
 
 
-def _collect_desired_rows(cur, rows, fixed_semester_id, start_year, semester_ids_by_season):
+def _collect_desired_rows(
+    cur,
+    rows,
+    fixed_semester_id,
+    start_year,
+    semester_ids_by_season,
+    *,
+    group_context=None,
+    subject_cache=None,
+    student_cache=None,
+    group_cache=None,
+):
     desired_rows = []
     skipped_rows = 0
     ignored_rows = []
     blocked_subject_ids = set()
     seen_semester_ids = set()
+    group_context = group_context or _build_group_context(cur)
+    subject_cache = subject_cache if subject_cache is not None else {}
+    student_cache = student_cache if student_cache is not None else {}
+    group_cache = group_cache if group_cache is not None else {}
     for row_number, row in enumerate(rows, start=2):
         subject_id = None
         normalized = {
@@ -401,25 +423,63 @@ def _collect_desired_rows(cur, rows, fixed_semester_id, start_year, semester_ids
                     (_normalize(normalized.get("student_username")), semester_id, subject_code, accreditation)
                 )
                 continue
-            subject_id = _resolve_subject_id(
-                cur,
-                subject_code,
-                accreditation,
+            subject_key = (subject_code, accreditation, module)
+            subject_result = subject_cache.get(subject_key)
+            if subject_result is None:
+                try:
+                    subject_result = _resolve_subject_id(
+                        cur, subject_code, accreditation, module
+                    )
+                except ValueError as exc:
+                    subject_result = ("error", str(exc))
+                subject_cache[subject_key] = subject_result
+            if isinstance(subject_result, tuple):
+                raise ValueError(subject_result[1])
+            subject_id = subject_result
+
+            raw_student_username = _normalize(normalized.get("student_username"))
+            student_result = student_cache.get(raw_student_username)
+            if student_result is None:
+                try:
+                    student_username = _resolve_student_username(cur, raw_student_username)
+                    student_result = (
+                        student_username,
+                        _resolve_student_index(cur, student_username),
+                    )
+                except ValueError as exc:
+                    student_result = ("error", str(exc))
+                student_cache[raw_student_username] = student_result
+            if student_result[0] == "error":
+                raise ValueError(student_result[1])
+            student_username, student_index = student_result
+
+            group_key = (
+                _normalize(normalized.get("group_name")),
                 module,
+                accreditation,
+                _normalize(normalized.get("subject_year")),
+                _normalize(normalized.get("student_module_atomic_groups")),
+                student_index,
             )
-            student_username = _resolve_student_username(
-                cur, normalized.get("student_username")
-            )
-            student_index = _resolve_student_index(cur, student_username)
-            group_id = _resolve_group_id(
-                cur,
-                normalized.get("group_name"),
-                subject_module=module,
-                subject_accreditation=accreditation,
-                subject_year=normalized.get("subject_year"),
-                student_atomic_groups=normalized.get("student_module_atomic_groups"),
-                student_index=student_index,
-            )
+            group_result = group_cache.get(group_key)
+            if group_result is None:
+                try:
+                    group_result = _resolve_group_id(
+                        cur,
+                        normalized.get("group_name"),
+                        subject_module=module,
+                        subject_accreditation=accreditation,
+                        subject_year=normalized.get("subject_year"),
+                        student_atomic_groups=normalized.get("student_module_atomic_groups"),
+                        student_index=student_index,
+                        group_context=group_context,
+                    )
+                except ValueError as exc:
+                    group_result = ("error", str(exc))
+                group_cache[group_key] = group_result
+            if isinstance(group_result, tuple):
+                raise ValueError(group_result[1])
+            group_id = group_result
             desired_rows.append(
                 (
                     student_username,
@@ -536,6 +596,10 @@ def main(argv=None):
             ignored_rows = []
             blocked_subject_ids = set()
             seen_semester_ids = set()
+            group_context = _build_group_context(cur)
+            subject_cache = {}
+            student_cache = {}
+            group_cache = {}
             for index, csv_path in enumerate(csv_paths):
                 season = seasons[index] if seasons is not None else None
                 semester_id = semester_ids_by_season[season] if season else None
@@ -545,7 +609,15 @@ def main(argv=None):
                 if not raw_rows:
                     raise ValueError(f"{csv_path} has no data rows")
                 parsed_rows, skipped, ignored, blocked, seen_semesters = _collect_desired_rows(
-                    cur, raw_rows, semester_id, start_year, semester_ids_by_season
+                    cur,
+                    raw_rows,
+                    semester_id,
+                    start_year,
+                    semester_ids_by_season,
+                    group_context=group_context,
+                    subject_cache=subject_cache,
+                    student_cache=student_cache,
+                    group_cache=group_cache,
                 )
                 desired_rows.extend(parsed_rows)
                 skipped_rows += skipped
