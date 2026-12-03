@@ -286,6 +286,91 @@ def test_import_student_enrollments_maps_hypatia_modules(tmp_path, db, capsys):
     assert myapp.query_db("SELECT COUNT(*) AS count FROM student_enrollments")[0]["count"] == 3
 
 
+def test_import_student_enrollments_selects_atomic_group_by_module_and_accreditation(
+    tmp_path, db, capsys
+):
+    db.semester(name="2026/27. јесењи", start="2026-10-01", end="2027-02-28")
+    db.student("student1", "125/1997", "Maric", "Filip")
+    db.subject("MTEST", "Test", 2017, "И", year=1)
+    accredited_subject_id = db.subject("MTEST2", "Accredited test", 2015, "МР", year=4)
+    for name, study_year, module, accreditation in (
+        ("4i", 4, "I", 2017),
+        ("4r", 4, "MR", 2022),
+        ("4m", 4, "MM", 2022),
+        ("4r15", 4, "MR", 2015),
+        ("4m15", 4, "MM", 2015),
+        ("4l15", 4, "ML", 2015),
+    ):
+        db.execute(
+            """
+            INSERT INTO groups (name, study_year, module, accreditation)
+            VALUES (?, ?, ?, ?)
+            """,
+            (name, study_year, module, accreditation),
+        )
+
+    csv_path = tmp_path / "enrollments.csv"
+    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=[
+                "student_username",
+                "semester_name",
+                "subject_code",
+                "subject_accreditation",
+                "subject_module",
+                "subject_year",
+                "group_name",
+                "student_module_atomic_groups",
+            ],
+            delimiter="\t",
+        )
+        writer.writeheader()
+        writer.writerow(
+            {
+                "student_username": "student1",
+                "semester_name": "2026/27. јесењи",
+                "subject_code": "MTEST",
+                "subject_accreditation": "2017",
+                "subject_module": "1И.17",
+                "subject_year": "1",
+                "group_name": "4irm",
+                "student_module_atomic_groups": "4И17",
+            }
+        )
+        writer.writerow(
+            {
+                "student_username": "student1",
+                "semester_name": "2026/27. јесењи",
+                "subject_code": "MTEST2",
+                "subject_accreditation": "2015",
+                "subject_module": "1МР.15",
+                "subject_year": "4",
+                "group_name": "4МРЛ",
+                "student_module_atomic_groups": "4Р15",
+            }
+        )
+
+    assert import_student_enrollments_main(
+        [Path(myapp.DATABASE).as_posix(), str(csv_path), "--academic-year", "2026/27"]
+    ) == 0
+    capsys.readouterr()
+    row = myapp.query_db(
+        """
+        SELECT s.code, g.name
+        FROM student_enrollments se
+        JOIN groups g ON g.id = se.group_id
+        JOIN subjects s ON s.id = se.subject_id
+        WHERE se.student_username = 'student1'
+        ORDER BY s.code
+        """,
+    )
+    assert [(item["code"], item["name"]) for item in row] == [
+        ("MTEST", "4i"),
+        ("MTEST2", "4r15"),
+    ]
+
+
 def test_import_student_enrollments_partial_mode_keeps_existing_rows(tmp_path, db, capsys):
     semester_id = db.semester(name="2026/27. јесењи", start="2026-10-01", end="2027-02-28")
     db.student("student1", "125/1997", "Maric", "Filip")

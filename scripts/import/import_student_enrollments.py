@@ -94,6 +94,14 @@ def _resolve_student_username(cur, raw_value):
     return row[0]
 
 
+def _resolve_student_index(cur, username):
+    row = cur.execute(
+        "SELECT student_index FROM students WHERE username = ?",
+        (username,),
+    ).fetchone()
+    return row[0] if row is not None else ""
+
+
 def _resolve_academic_year(value):
     start_year = parse_school_year_start_year(value)
     if start_year is None:
@@ -207,6 +215,7 @@ def _resolve_group_id(
     subject_accreditation="",
     subject_year="",
     student_atomic_groups="",
+    student_index="",
 ):
     value = _normalize(raw_value)
     if not value:
@@ -217,6 +226,11 @@ def _resolve_group_id(
     ).fetchall()
     by_name = {normalize_group_name(row["name"]): row for row in rows}
     known_names = set(by_name)
+    atomic_from_row = {
+        normalize_group_name(part)
+        for part in re.split(r"[,;|]", student_atomic_groups or "")
+        if normalize_group_name(part)
+    }
     candidates = split_composite_group(
         normalized_value,
         known_names,
@@ -229,28 +243,29 @@ def _resolve_group_id(
         else:
             raise ValueError(f"unknown or ambiguous group {value}")
 
+    # Composite labels often omit the accreditation suffix, while the
+    # student's atomic-group list contains it (for example 4МРЛ -> 4r15).
+    # Add those concrete atomic names before applying module/accreditation
+    # filtering.
+    expanded_candidates = list(candidates)
+    for candidate in candidates:
+        for atomic_name in sorted(atomic_from_row):
+            suffix = atomic_name[len(candidate):] if atomic_name.startswith(candidate) else ""
+            if suffix.startswith(("15", "17", "19", "22")):
+                expanded_candidates.append(atomic_name)
+    candidates = tuple(dict.fromkeys(expanded_candidates))
+
+    requested_accreditation = _normalize(subject_accreditation)
+    requested_module = _canonical_module(subject_module)
     requested_year = _normalize(subject_year)
     requested_year_value = (
         int(requested_year) if requested_year.isdigit() and int(requested_year) > 0 else None
     )
-    requested_accreditation = _normalize(subject_accreditation)
-    requested_module = _canonical_module(subject_module)
-    atomic_from_row = {
-        normalize_group_name(part)
-        for part in re.split(r"[,;|]", student_atomic_groups or "")
-        if normalize_group_name(part)
-    }
 
     matches = []
     for candidate in candidates:
         row = by_name.get(candidate)
         if row is None:
-            continue
-        if requested_year_value is not None and row["study_year"] not in (
-            None,
-            "",
-            requested_year_value,
-        ):
             continue
         if not _group_module_matches(row["name"], row["module"], requested_module):
             continue
@@ -262,12 +277,38 @@ def _resolve_group_id(
             continue
         matches.append(row)
 
+    # subject_year is the course year in the enrollment export.  It is a
+    # useful tie-breaker when a composite label contains accredited groups
+    # from more than one study year (for example 3r4p224mpr15).
+    if requested_year_value is not None:
+        year_matches = [
+            row for row in matches
+            if row["study_year"] in (None, "", requested_year_value)
+        ]
+        if year_matches:
+            matches = year_matches
+
     if atomic_from_row:
         preferred = [row for row in matches if normalize_group_name(row["name"]) in atomic_from_row]
         if len(preferred) == 1:
             return int(preferred[0]["id"])
         if preferred:
             matches = preferred
+
+    # General first-year groups 1o12 and 1o34 are not distinguishable from
+    # the course/module data. Use the numeric part of the student's index as
+    # a deterministic fallback: odd -> first group, even -> second group.
+    if normalized_value in {"1o12", "1o34"} and len(matches) > 1:
+        index_match = re.match(r"\s*(\d+)", _normalize(student_index))
+        if index_match:
+            pair = ("1o1", "1o2") if normalized_value == "1o12" else ("1o3", "1o4")
+            wanted = pair[int(index_match.group(1)) % 2 == 0]
+            preferred = [
+                row for row in matches
+                if normalize_group_name(row["name"]) == wanted
+            ]
+            if len(preferred) == 1:
+                return int(preferred[0]["id"])
     if len(matches) == 1:
         return int(matches[0]["id"])
     if not matches and normalized_value in by_name:
@@ -369,6 +410,7 @@ def _collect_desired_rows(cur, rows, fixed_semester_id, start_year, semester_ids
             student_username = _resolve_student_username(
                 cur, normalized.get("student_username")
             )
+            student_index = _resolve_student_index(cur, student_username)
             group_id = _resolve_group_id(
                 cur,
                 normalized.get("group_name"),
@@ -376,6 +418,7 @@ def _collect_desired_rows(cur, rows, fixed_semester_id, start_year, semester_ids
                 subject_accreditation=accreditation,
                 subject_year=normalized.get("subject_year"),
                 student_atomic_groups=normalized.get("student_module_atomic_groups"),
+                student_index=student_index,
             )
             desired_rows.append(
                 (
