@@ -1,4 +1,5 @@
 # Copyright (c) 2026 Filip Marić. See LICENCE.
+import csv
 import sqlite3
 import subprocess
 import sys
@@ -89,6 +90,147 @@ def test_new_hypatia_tsv_is_detected_and_maps_virtual_flag(tmp_path):
     assert rows[0].group_names == ("1a",)
     assert rows[0].is_virtual is True
     assert rows[0].is_hypatia is True
+
+
+COURSE_SESSION_HEADERS = [
+    "teacher_name", "course_code_(subject_code)",
+    "course_name_(subject_name)", "semester_name", "type",
+    "group_names", "virtual_course_(*_course)",
+    "two_semester_course", "subject_graded_exam (polaze se u ispitnom roku)",
+]
+REPRESENTATIVE_COURSE_SESSION_ROWS = {
+    1: [
+        ["Младен Николић", "Р363", "Машинско учење", "2026/27. јесењи", "п", "5имрсп", "да", "", "да"],
+        ["Огњен Милинковић", "Р363", "Машинско учење", "2026/27. јесењи", "в", "5и", "да", "", "да"],
+        ["Станислав Милошевић", "15-А1.01", "Општа астрономија 1", "2026/27. јесењи", "п", "1АФ,1АИ,2А15", "", "", "да"],
+    ],
+    2: [
+        ["Младен Николић", "Р363", "Машинско учење", "2026/27. пролећни", "п", "5И1,5И2,4Р,4С", "", "", "да"],
+        ["Невена Ћирић", "Р363", "Машинско учење", "2026/27. пролећни", "в", "4Р,4С", "", "", "да"],
+        ["Огњен Милинковић", "Р363", "Машинско учење", "2026/27. пролећни", "в", "5И1", "", "", "да"],
+    ],
+}
+
+
+def write_representative_course_session_csvs(tmp_path):
+    paths = []
+    for semester, rows in REPRESENTATIVE_COURSE_SESSION_ROWS.items():
+        path = tmp_path / f"courseSessions_2026_{semester}.csv"
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle, delimiter="\t")
+            writer.writerow(COURSE_SESSION_HEADERS)
+            writer.writerows(rows)
+        paths.append(path)
+    return paths
+
+
+def test_representative_course_session_exports_import_and_repeat_cleanly(tmp_path):
+    csv_paths = write_representative_course_session_csvs(tmp_path)
+
+    db_path = tmp_path / "data_new_course_sessions.db"
+    init_db(db_path)
+    rows_by_file = {path: load_csv_rows(path) for path in csv_paths}
+
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            teacher_names = sorted(
+                {
+                    row.teacher_name
+                    for rows in rows_by_file.values()
+                    for row in rows
+                    if row.teacher_name
+                }
+            )
+            for index, teacher_name in enumerate(teacher_names, start=1):
+                conn.execute(
+                    "INSERT INTO teachers (name, username) VALUES (?, ?)",
+                    (teacher_name, f"data-new-{index}"),
+                )
+            for rows in rows_by_file.values():
+                for row in rows:
+                    semester = semester_number_for_token(
+                        "пролећни" if "пролећ" in row.semester_label else "јесењи"
+                    )
+                    conn.execute(
+                        "INSERT OR IGNORE INTO courses (name, code, semester) VALUES (?, ?, ?)",
+                        (row.course_name or row.course_code, row.course_code, semester),
+                    )
+                    for group_name in row.group_names:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO groups (name) VALUES (?)",
+                            (normalize_group_name(group_name),),
+                        )
+    finally:
+        conn.close()
+
+    for csv_path in csv_paths:
+        result = run_script(
+            [
+                "scripts/import/import_course_sessions.py",
+                "--year", "2026",
+                "--database", str(db_path),
+                "--source", str(csv_path),
+                "--schema", str(REPO_ROOT / "schema.sql"),
+                "--preserve-existing",
+            ]
+        )
+        assert "TOTAL_SKIPPED=0" in result.stdout
+        assert "TOTAL_IMPORTED=" in result.stdout
+
+    conn = sqlite3.connect(db_path)
+    try:
+        first_session_count = conn.execute(
+            "SELECT COUNT(*) FROM course_sessions"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+    for csv_path in csv_paths:
+        run_script(
+            [
+                "scripts/import/import_course_sessions.py",
+                "--year", "2026",
+                "--database", str(db_path),
+                "--source", str(csv_path),
+                "--schema", str(REPO_ROOT / "schema.sql"),
+                "--preserve-existing",
+            ]
+        )
+
+    conn = sqlite3.connect(db_path)
+    try:
+        second_session_count = conn.execute(
+            "SELECT COUNT(*) FROM course_sessions"
+        ).fetchone()[0]
+        assert first_session_count > 0
+        assert second_session_count >= first_session_count
+        assert conn.execute("SELECT COUNT(*) FROM session_groups").fetchone()[0] > 0
+    finally:
+        conn.close()
+
+
+def test_representative_course_session_exports_cover_virtual_and_composite_groups(tmp_path):
+    csv_paths = write_representative_course_session_csvs(tmp_path)
+    fall_rows = load_csv_rows(csv_paths[0])
+    spring_rows = load_csv_rows(csv_paths[1])
+
+    assert len(fall_rows) == 3
+    assert len(spring_rows) == 3
+    assert all(row.is_hypatia for row in fall_rows + spring_rows)
+    assert any(row.is_virtual for row in fall_rows)
+    assert any(
+        row.course_code == "Р363" and row.group_names == ("5imrsp",)
+        for row in fall_rows
+    )
+    assert any(
+        row.course_code == "Р363" and row.group_names == ("5i",)
+        for row in fall_rows
+    )
+    assert any(
+        row.course_code == "Р363" and row.group_names == ("5i1", "5i2", "4r", "4s")
+        for row in spring_rows
+    )
 
 
 def test_three_part_teacher_name_falls_back_to_two_name_match():

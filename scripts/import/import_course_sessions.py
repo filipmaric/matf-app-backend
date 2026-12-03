@@ -509,6 +509,66 @@ def import_rows(
     seen_keys: set[tuple[int, int, int, str, tuple[int, ...]]] = set()
     target_course_semester = expected_course_semester(cur, academic_year, semester_name)
 
+    course_cache: dict[str, tuple[int, int] | None] = {}
+    teacher_cache: dict[tuple[str, str], int] = {}
+    expanded_group_cache: dict[tuple[str, ...], tuple[str, ...]] = {}
+    group_id_by_name = {
+        normalize_group_name(row[1]): int(row[0])
+        for row in cur.execute("SELECT id, name FROM groups")
+        if normalize_group_name(row[1])
+    }
+
+    def cached_expand_group_names(group_names: tuple[str, ...]) -> tuple[str, ...]:
+        cached = expanded_group_cache.get(group_names)
+        if cached is None:
+            cached = expand_group_names(cur, group_names)
+            expanded_group_cache[group_names] = cached
+        return cached
+
+    existing_by_course_type: dict[tuple[int, str], list[dict[str, object]]] = {}
+    if preserve_existing:
+        existing_rows = cur.execute(
+            """
+            SELECT cs.id, cs.course_id, cs.type, cs.teacher_id,
+                   sg.group_id, g.name
+            FROM course_sessions cs
+            LEFT JOIN session_groups sg ON sg.session_id = cs.id
+            LEFT JOIN groups g ON g.id = sg.group_id
+            WHERE cs.semester_id = ?
+            ORDER BY cs.id
+            """,
+            (semester_id,),
+        ).fetchall()
+        candidates_by_id: dict[int, dict[str, object]] = {}
+        for existing_row in existing_rows:
+            session_id = int(existing_row[0])
+            candidate = candidates_by_id.setdefault(
+                session_id,
+                {
+                    "id": session_id,
+                    "course_id": int(existing_row[1]),
+                    "type": existing_row[2],
+                    "teacher_id": int(existing_row[3]),
+                    "raw_group_ids": set(),
+                    "raw_group_names": [],
+                },
+            )
+            if existing_row[4] is not None:
+                candidate["raw_group_ids"].add(int(existing_row[4]))
+                candidate["raw_group_names"].append(existing_row[5])
+
+        for candidate in candidates_by_id.values():
+            raw_group_names = tuple(candidate["raw_group_names"])
+            expanded_names = cached_expand_group_names(raw_group_names)
+            candidate["expanded_group_ids"] = {
+                group_id_by_name[name]
+                for name in expanded_names
+                if name in group_id_by_name
+            }
+            existing_by_course_type.setdefault(
+                (candidate["course_id"], candidate["type"]), []
+            ).append(candidate)
+
     for row in rows:
         problems: list[str] = []
         teacher_identifier = row.teacher_username or row.teacher_name
@@ -530,11 +590,14 @@ def import_rows(
             skipped_rows += 1
             continue
 
-        course_row = lookup_course(cur, row.course_code)
+        if row.course_code not in course_cache:
+            course_cache[row.course_code] = lookup_course(cur, row.course_code)
+        course_row = course_cache[row.course_code]
         if course_row is None:
             course_id, course_semester = ensure_course_for_session(
                 cur, row.course_code, row.course_name, semester_id
             )
+            course_cache[row.course_code] = (course_id, course_semester)
         else:
             course_id, course_semester = course_row
             if target_course_semester is None:
@@ -549,19 +612,22 @@ def import_rows(
                     f"course semester={course_semester}, row semester={target_course_semester}"
                 )
 
-        teacher_id = None
-        teacher_id = lookup_teacher_id(cur, row.teacher_username, row.teacher_name)
-        if teacher_id is None:
-            teacher_id = ensure_unknown_teacher(cur)
+        teacher_key = (row.teacher_username, row.teacher_name)
+        if teacher_key not in teacher_cache:
+            teacher_id = lookup_teacher_id(cur, row.teacher_username, row.teacher_name)
+            if teacher_id is None:
+                teacher_id = ensure_unknown_teacher(cur)
+            teacher_cache[teacher_key] = teacher_id
+        teacher_id = teacher_cache[teacher_key]
 
-        expanded_group_names = expand_group_names(cur, row.group_names)
+        expanded_group_names = cached_expand_group_names(row.group_names)
         group_ids: list[int] = []
         missing_groups: list[str] = []
         for group_name in expanded_group_names:
-            group_id = lookup_id(cur, "groups", "name", group_name)
+            group_id = group_id_by_name.get(group_name)
             if group_id is None:
-                get_or_create_group(cur, group_name)
-                group_id = lookup_id(cur, "groups", "name", group_name)
+                group_id = get_or_create_group(cur, group_name)
+                group_id_by_name[group_name] = int(group_id)
             if group_id is None:
                 missing_groups.append(group_name)
                 continue
@@ -595,57 +661,18 @@ def import_rows(
         seen_keys.add(session_key)
 
         if preserve_existing:
-            existing_rows = cur.execute(
-                """
-                SELECT cs.id
-                FROM course_sessions cs
-                WHERE cs.course_id = ?
-                  AND cs.semester_id = ?
-                  AND cs.type = ?
-                """,
-                (course_id, semester_id, row.session_type),
-            ).fetchall()
             wanted_groups = set(group_ids)
-            matching_rows = []
-            for existing_row in existing_rows:
-                existing_group_rows = cur.execute(
-                    """
-                    SELECT sg.group_id, g.name
-                    FROM session_groups sg
-                    JOIN groups g ON g.id = sg.group_id
-                    WHERE sg.session_id = ?
-                    """,
-                    (existing_row[0],),
-                ).fetchall()
-                existing_groups = {
-                    int(group_row[0])
-                    for group_row in existing_group_rows
-                }
-                expanded_existing_names = expand_group_names(
-                    cur,
-                    tuple(group_row[1] for group_row in existing_group_rows),
-                )
-                if expanded_existing_names:
-                    expanded_existing_groups = {
-                        int(group_row[0])
-                        for group_row in cur.execute(
-                            "SELECT id FROM groups WHERE name IN ({})".format(
-                                ", ".join("?" for _ in expanded_existing_names)
-                            ),
-                            expanded_existing_names,
-                        ).fetchall()
-                    }
-                else:
-                    expanded_existing_groups = set()
-                if expanded_existing_groups == wanted_groups:
-                    teacher_row = cur.execute(
-                        "SELECT teacher_id FROM course_sessions WHERE id = ?",
-                        (existing_row[0],),
-                    ).fetchone()
-                    matching_rows.append((existing_row[0], int(teacher_row[0])))
+            candidates = existing_by_course_type.get(
+                (course_id, row.session_type), []
+            )
+            matching_rows = [
+                candidate
+                for candidate in candidates
+                if candidate["expanded_group_ids"] == wanted_groups
+            ]
 
             same_teacher_rows = [
-                row_data for row_data in matching_rows if row_data[1] == teacher_id
+                row_data for row_data in matching_rows if row_data["teacher_id"] == teacher_id
             ]
             if same_teacher_rows:
                 matching_rows = same_teacher_rows[:1]
@@ -655,7 +682,9 @@ def import_rows(
                 matching_rows = []
 
             if len(matching_rows) == 1:
-                existing_session_id, existing_teacher_id = matching_rows[0]
+                existing_session = matching_rows[0]
+                existing_session_id = existing_session["id"]
+                existing_teacher_id = existing_session["teacher_id"]
                 if existing_teacher_id != teacher_id:
                     cur.execute(
                         "UPDATE course_sessions SET teacher_id = ? WHERE id = ?",
@@ -663,11 +692,7 @@ def import_rows(
                     )
                     updated_teachers += 1
 
-                existing_group_rows = cur.execute(
-                    "SELECT group_id FROM session_groups WHERE session_id = ?",
-                    (existing_session_id,),
-                ).fetchall()
-                existing_groups = {int(group_row[0]) for group_row in existing_group_rows}
+                existing_groups = existing_session["raw_group_ids"]
                 if existing_groups != wanted_groups:
                     cur.execute(
                         "DELETE FROM session_groups WHERE session_id = ?",
@@ -678,6 +703,7 @@ def import_rows(
                             "INSERT INTO session_groups (session_id, group_id) VALUES (?, ?)",
                             (existing_session_id, group_id),
                         )
+                    existing_session["raw_group_ids"] = set(wanted_groups)
                 continue
 
         cur.execute(
@@ -700,6 +726,20 @@ def import_rows(
                 (session_id, group_id),
             )
             imported_group_links += 1
+        if preserve_existing:
+            existing_by_course_type.setdefault(
+                (course_id, row.session_type), []
+            ).append(
+                {
+                    "id": session_id,
+                    "course_id": course_id,
+                    "type": row.session_type,
+                    "teacher_id": teacher_id,
+                    "raw_group_ids": set(group_ids),
+                    "raw_group_names": list(expanded_group_names),
+                    "expanded_group_ids": set(group_ids),
+                }
+            )
 
     return imported_sessions, imported_group_links, updated_teachers, skipped_rows
 
