@@ -45,5 +45,9 @@
     window.APP_CONFIG = { BASE_PATH: "{{ config['APPLICATION_ROOT'] }}".replace(/\/$/, "") };
   </script>
   <script type="module" src="{{ app_url_for('static', filename='js/currentOccupancy.js') }}"></script>
+  <a id="full-schedule-qr" class="full-schedule-qr" href="https://rezervacije.matf.bg.ac.rs/" target="_blank" rel="noopener" aria-label="Отвори цео распоред">
+    <img id="full-schedule-qr-image" alt="QR код за цео распоред">
+    <span>Цео распоред</span>
+  </a>
 </body>
 </html>

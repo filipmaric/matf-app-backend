@@ -1230,7 +1230,7 @@ QRCode.createBytes = function(buffer, rsBlocks) {
 
 };
 
-export function qrCodeDataUrl(text, size = 240) {
+export function qrCodeDataUrl(text, size = 240, darkColor = '#000', lightColor = '#fff') {
     const qr = new QRCode(-1, QRErrorCorrectLevel.M);
     qr.addData(String(text));
     qr.make();
@@ -1249,8 +1249,8 @@ export function qrCodeDataUrl(text, size = 240) {
 
     const svg = [
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${viewBoxSize} ${viewBoxSize}" width="${size}" height="${size}" shape-rendering="crispEdges">`,
-        '<rect width="100%" height="100%" fill="#fff"/>',
-        `<path d="${darkModules.join('')}" fill="#000"/>`,
+        `<rect width="100%" height="100%" fill="${lightColor}"/>`,
+        `<path d="${darkModules.join('')}" fill="${darkColor}"/>`,
         '</svg>',
     ].join('');
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

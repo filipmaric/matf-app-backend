@@ -26,6 +26,8 @@ def test_current_occupancy_template(client):
     assert "currentOccupancy.js" in body
     assert "Све зграде — ротирај на 10 секунди" in body
     assert 'id="fullscreen-toggle"' in body
+    assert 'href="https://rezervacije.matf.bg.ac.rs/"' in body
+    assert 'id="full-schedule-qr-image"' in body
 
 
 def test_index_template_prefixes_personal_reservations_link_for_subpath_deployment(client, app, monkeypatch):

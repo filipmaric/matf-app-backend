@@ -1,4 +1,6 @@
 /* Copyright (c) 2026 Filip Marić. See LICENCE. */
+import { qrCodeDataUrl } from './vendor/qrcode.js';
+
 const basePath = window.APP_CONFIG?.BASE_PATH || "";
 const buildingSelect = document.getElementById("building-select");
 const buildingView = document.getElementById("live-building");
@@ -11,6 +13,7 @@ const fullscreenToggle = document.getElementById("fullscreen-toggle");
 const urlParams = new URLSearchParams(location.search);
 const requestedBuilding = urlParams.get("building");
 const fullscreenLayoutRequested = ["1", "true", "yes"].includes((urlParams.get("fullscreen") || "").toLowerCase());
+const fullScheduleUrl = "https://rezervacije.matf.bg.ac.rs/";
 
 let rooms = [];
 let occupancy = null;
@@ -38,6 +41,20 @@ function setFullscreenState(active) {
     document.body.classList.toggle("live-fullscreen", active);
     fullscreenToggle.setAttribute("aria-pressed", String(active));
     fullscreenToggle.textContent = active ? "⛶ Изађи из целог екрана" : "⛶ Цео екран";
+}
+
+function setupFullScheduleQr() {
+    const image = document.getElementById("full-schedule-qr-image");
+    if (image) image.src = qrCodeDataUrl(fullScheduleUrl, 160, "#000", "#f5f5f5");
+}
+
+function alignFullScheduleQr() {
+    const qr = document.getElementById("full-schedule-qr");
+    const roomCards = document.querySelectorAll("#live-building .room-card");
+    const lastRoom = roomCards[roomCards.length - 1];
+    if (!qr || !lastRoom) return;
+    qr.style.top = `${Math.max(18, Math.round(lastRoom.getBoundingClientRect().top))}px`;
+    qr.style.bottom = "auto";
 }
 
 async function toggleFullscreen() {
@@ -101,6 +118,7 @@ function render() {
     buildingView.innerHTML = `
       <div class="building-heading"><div><span class="building-kicker">ЗАУЗЕЋЕ УЧИОНИЦА · ${escapeHtml(slotLabel)}</span><h3>${escapeHtml(selected)}</h3></div><div class="building-count"><strong>${free}</strong><span>слободно од ${busyRooms.length}</span></div></div>
       ${groups.map((group) => `<section class="room-group"><h4>${escapeHtml(group.label)}</h4><div class="room-grid">${group.items.map(({ room, event }) => roomCard(room, event)).join("")}</div></section>`).join("")}`;
+    alignFullScheduleQr();
 }
 
 function roomCard(room, event) {
@@ -165,6 +183,8 @@ function scheduleHourlyRefresh() {
 
 updateClock();
 setFullscreenState(fullscreenLayoutRequested);
+setupFullScheduleQr();
+window.addEventListener("resize", alignFullScheduleQr);
 fullscreenToggle.addEventListener("click", () => toggleFullscreen().catch((error) => console.error("Fullscreen failed", error)));
 document.addEventListener("fullscreenchange", () => setFullscreenState(Boolean(document.fullscreenElement) || fullscreenLayoutRequested));
 setInterval(updateClock, 30000);
