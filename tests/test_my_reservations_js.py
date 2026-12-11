@@ -96,6 +96,54 @@ def test_personal_reservation_rows_open_the_timetable():
     assert "window.location.href = timetableUrl" in personal_renderer
 
 
+def test_personal_reservation_rows_show_qr_button_during_attendance_window():
+    source = script_text()
+    personal_renderer = function_body(source, "renderPersonalReservations")
+
+    assert "createReservationAttendanceButton(reservation)" in personal_renderer
+    assert "reservation.attendance_open !== true" in source
+    assert "createAttendanceButton('reservation', reservation.id, reservation.date)" in source
+    assert "attendance-qr-icon" in source
+    assert "['Датум', 'Сала', 'Време', 'Опис', 'Присуство']" not in personal_renderer
+
+
+def test_reservation_qr_button_is_shifted_to_the_right_margin():
+    css = (SCRIPT.parents[1] / "css" / "base.css").read_text(encoding="utf-8")
+    assert ".reservation-attendance-cell .attendance-btn" in css
+    assert "transform: translateX(4px)" in css
+    assert ".reservation-cell-content" in css
+    assert "text-align: center" in css
+
+
+def test_todays_weekly_session_shows_qr_button_only_when_server_allows_it():
+    source = script_text()
+    overview = function_body(source, "renderCourseOverview")
+
+    assert "createWeeklyAttendanceButton(session)" in overview
+    assert "session.attendance_open_today !== true" in source
+    assert "session.attendance_date" in source
+    assert "createAttendanceButton('weekly', session.weekly_session_id, session.attendance_date)" in source
+    assert "appendAttendanceButtonToCell(row.lastElementChild, attendanceButton)" in overview
+    assert "'Присуство'" not in overview
+
+
+def test_weekly_qr_refresh_uses_one_timer_and_resumes_on_focus():
+    source = script_text()
+    assert "attendance_refresh_at_ms" in source
+    assert "setTimeout(() =>" in source
+    assert "document.addEventListener('visibilitychange', refreshAttendanceOnResume)" in source
+    assert "window.addEventListener('focus', refreshAttendanceOnResume)" in source
+    assert "setInterval" not in source
+
+
+def test_weekly_qr_refresh_ignores_duplicate_resume_events_while_loading():
+    source = script_text()
+    assert "let attendanceRefreshInProgress = false;" in source
+    assert "attendanceRefreshInProgress" in source
+    assert "attendanceRefreshInProgress = true;" in source
+    assert "attendanceRefreshInProgress = false;" in source
+
+
 def test_term_attendance_can_add_a_student_after_the_term():
     source = script_text()
     term_loader = function_body(source, "createLazyAttendanceTerm")

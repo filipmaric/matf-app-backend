@@ -1,10 +1,15 @@
 # Copyright (c) 2026 Filip Marić. See LICENCE.
 """Semester and personal-reservations endpoints."""
 
+import datetime
+
 from flask import Blueprint, abort, jsonify, render_template, request
 from flask_login import current_user, login_required
 
+from attendance import attendance_is_open_now
 from auth import RATE_LIMITS, check_if_admin, enforce_rate_limit
+from calendar_common import is_schedule_day
+from config import ATTENDANCE_CLASS_GRACE_MINUTES
 from db import query_db
 from semester import current_semester_id, fetch_semesters, select_semester
 
@@ -39,7 +44,59 @@ def personal_reservations_for_semester(username, semester):
         """,
         (username, semester["start_date"], semester["end_date"]),
     )
-    return [dict(row) for row in rows]
+    reservations = []
+    for row in rows:
+        reservation = dict(row)
+        reservation["attendance_open"] = attendance_is_open_now(
+            {
+                "reservation_date": reservation["date"],
+                "start_slot": reservation["start_slot"],
+                "end_slot": reservation["end_slot"],
+            }
+        )
+        reservations.append(reservation)
+    return reservations
+
+
+def weekly_attendance_open_today(session):
+    """Return whether today's occurrence of a weekly session is open."""
+    today = datetime.date.today()
+    if session["day_of_week"] != today.weekday():
+        return False, None, None
+
+    day = query_db("SELECT kind FROM days WHERE date = ?", (today.isoformat(),), one=True)
+    if not day or not is_schedule_day(day["kind"]):
+        return False, None, None
+
+    canceled = query_db(
+        """
+        SELECT 1 FROM weekly_cancellations
+        WHERE weekly_session_id = ? AND date = ?
+        """,
+        (session["weekly_session_id"], today.isoformat()),
+        one=True,
+    )
+    if canceled:
+        return False, None, None
+
+    now = datetime.datetime.now()
+    event_date = today.isoformat()
+    open_now = attendance_is_open_now(
+        {
+            "event_date": event_date,
+            "start_slot": session["start_slot"],
+            "end_slot": session["end_slot"],
+        },
+        now=now,
+    )
+    window_start = datetime.datetime.combine(
+        today,
+        datetime.time(hour=int(session["start_slot"])),
+    ) - datetime.timedelta(minutes=ATTENDANCE_CLASS_GRACE_MINUTES)
+    refresh_at_ms = None
+    if now < window_start:
+        refresh_at_ms = int(window_start.astimezone().timestamp() * 1000)
+    return open_now, event_date if open_now else None, refresh_at_ms
 
 
 def personal_reservation_attendance_for_semester(username, semester):
@@ -134,21 +191,25 @@ def course_sessions_for_semester(semester_id, teacher_username=None, course_id=N
                 "sessions": [],
             },
         )
-        course["sessions"].append(
-            {
-                "course_session_id": row["course_session_id"],
-                "weekly_session_id": row["weekly_session_id"],
-                "course_type": row["course_type"],
-                "teacher_name": row["teacher_name"],
-                "teacher_username": row["teacher_username"],
-                "room_id": row["room_id"],
-                "room_name": row["room_name"],
-                "day_of_week": row["day_of_week"],
-                "start_slot": row["start_slot"],
-                "end_slot": row["end_slot"],
-                "groups": row["groups"].split(",") if row["groups"] else [],
-            }
-        )
+        session = {
+            "course_session_id": row["course_session_id"],
+            "weekly_session_id": row["weekly_session_id"],
+            "course_type": row["course_type"],
+            "teacher_name": row["teacher_name"],
+            "teacher_username": row["teacher_username"],
+            "room_id": row["room_id"],
+            "room_name": row["room_name"],
+            "day_of_week": row["day_of_week"],
+            "start_slot": row["start_slot"],
+            "end_slot": row["end_slot"],
+            "groups": row["groups"].split(",") if row["groups"] else [],
+        }
+        (
+            session["attendance_open_today"],
+            session["attendance_date"],
+            session["attendance_refresh_at_ms"],
+        ) = weekly_attendance_open_today(session)
+        course["sessions"].append(session)
 
     return list(courses.values())
 
@@ -260,6 +321,7 @@ def my_reservations_json():
             "selected_semester": selected_semester,
             "personal_reservations": personal_reservations,
             "courses": course_sessions,
+            "server_now_ms": int(datetime.datetime.now().astimezone().timestamp() * 1000),
         }
     )
 
