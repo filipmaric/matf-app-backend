@@ -130,6 +130,11 @@ def test_oral_exam_selection_lists_written_exam_for_selected_course_and_term(cli
                 "my_student_count": 1,
                 "my_student_total": 1,
                 "overlap_percentage": 100.0,
+                "overlap_students": [{
+                    "username": "student1",
+                    "student_index": "1/2024",
+                    "name": "Student One",
+                }],
         },
         {
             "course_code": "alg1",
@@ -141,6 +146,11 @@ def test_oral_exam_selection_lists_written_exam_for_selected_course_and_term(cli
                 "my_student_count": 1,
                 "my_student_total": 1,
                 "overlap_percentage": 100.0,
+                "overlap_students": [{
+                    "username": "student1",
+                    "student_index": "1/2024",
+                    "name": "Student One",
+                }],
         },
     ]
     assert response.get_json()["oral_exams"][0]["course_code"] == "alg1"
@@ -300,6 +310,7 @@ def test_written_exam_count_uses_exact_applicant_intersection(client, db):
     assert exam["my_student_count"] == 1
     assert exam["my_student_total"] == 2
     assert exam["overlap_percentage"] == 50.0
+    assert exam["overlap_students"][0]["username"] == "student2"
 
 
 def test_oral_exam_selection_does_not_expose_another_teachers_course(client, db):
@@ -394,7 +405,7 @@ def test_teacher_can_reserve_a_room_for_an_existing_oral_exam(client, db):
         json={
             "term_code": "2026.10",
             "session_id": session_id,
-            "exam_date": "2026-10-20",
+            "exam_date": "2099-10-20",
             "start_hour": 9,
             "end_hour": 12,
         },
@@ -450,3 +461,45 @@ def test_teacher_can_reserve_a_room_for_an_existing_oral_exam(client, db):
         },
     )
     assert with_reservation.status_code == 201
+
+
+def test_cancelling_oral_exam_also_cancels_its_room_reservation(client, db):
+    course_id = make_teacher_course_and_groups(db)
+    db.execute("UPDATE courses SET code = ? WHERE id = ?", ("an1", course_id))
+    with client.application.app_context():
+        session_id = query_db("SELECT id FROM course_sessions LIMIT 1", one=True)["id"]
+    room_id = db.room("821")
+    login(client)
+
+    oral = client.post(
+        "/oral_exams_schedule",
+        json={
+            "term_code": "2026.10",
+            "session_id": session_id,
+            "exam_date": "2099-10-20",
+            "start_hour": 9,
+            "end_hour": 12,
+        },
+    )
+    assert oral.status_code == 201
+    reserve_response = client.post(
+        f"/oral_exams_schedule/{oral.get_json()['id']}/reserve_room",
+        json={"room_id": room_id},
+    )
+    assert reserve_response.status_code == 200
+    reservation_id = reserve_response.get_json()["reservation_id"]
+
+    deleted = client.delete(f"/oral_exams_schedule/{oral.get_json()['id']}")
+
+    assert deleted.status_code == 200
+    with client.application.app_context():
+        assert query_db(
+            "SELECT id FROM oral_exam_schedule WHERE id = ?",
+            (oral.get_json()["id"],),
+            one=True,
+        ) is None
+        assert query_db(
+            "SELECT id FROM reservations WHERE id = ?",
+            (reservation_id,),
+            one=True,
+        ) is None

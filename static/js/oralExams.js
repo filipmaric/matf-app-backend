@@ -219,6 +219,60 @@ function createReservationViewButton(exam) {
     return button;
 }
 
+function ensureOverlapDialog() {
+    let dialog = document.getElementById('oral-exam-overlap-dialog');
+    if (dialog) return dialog;
+    dialog = document.createElement('dialog');
+    dialog.id = 'oral-exam-overlap-dialog';
+    dialog.className = 'oral-exam-overlap-dialog';
+    document.body.appendChild(dialog);
+    return dialog;
+}
+
+function showOverlapStudents(exam) {
+    const dialog = ensureOverlapDialog();
+    dialog.replaceChildren();
+    const title = document.createElement('h2');
+    title.textContent = 'Студенти који се преклапају';
+    dialog.appendChild(title);
+    const subtitle = document.createElement('p');
+    subtitle.textContent = exam.course_name || 'Испит';
+    dialog.appendChild(subtitle);
+    const list = document.createElement('ul');
+    (exam.overlap_students || []).forEach((student) => {
+        const item = document.createElement('li');
+        item.textContent = `${student.name} (${student.student_index})`;
+        list.appendChild(item);
+    });
+    dialog.appendChild(list);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'oral-exam-overlap-dialog-close';
+    close.textContent = 'Затвори';
+    close.addEventListener('click', () => dialog.close());
+    dialog.appendChild(close);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', 'open');
+}
+
+function createOverlapStudentsButton(exam) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'oral-exam-overlap-button';
+    button.textContent = '👥';
+    button.title = 'Прикажи студенте који се преклапају';
+    button.setAttribute('aria-label', 'Прикажи студенте који се преклапају');
+    // This button lives inside a selectable calendar cell. Prevent the
+    // drag selector from interpreting a click as a new oral-exam selection.
+    button.addEventListener('mousedown', (event) => event.stopPropagation());
+    button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        showOverlapStudents(exam);
+    });
+    return button;
+}
+
 function ensureOralRoomDialog() {
     let dialog = document.getElementById('oral-exam-room-dialog');
     if (dialog) return dialog;
@@ -263,10 +317,17 @@ async function reserveRoomForOralExam(exam) {
                 if (!roomsByBuilding.has(building)) roomsByBuilding.set(building, []);
                 roomsByBuilding.get(building).push(room);
             });
-            [...roomsByBuilding.entries()].sort(([first], [second]) => first.localeCompare(second, 'sr')).forEach(([building, buildingRooms]) => {
+            [...roomsByBuilding.entries()].sort(([, firstRooms], [, secondRooms]) => (
+                Number(firstRooms[0]?.building_priority ?? 100)
+                - Number(secondRooms[0]?.building_priority ?? 100)
+            )).forEach(([building, buildingRooms]) => {
                 const group = document.createElement('optgroup');
                 group.label = building;
-                buildingRooms.sort((first, second) => first.name.localeCompare(second.name, 'sr'));
+                buildingRooms.sort((first, second) => (
+                    Number(first.display_order ?? 100) - Number(second.display_order ?? 100)
+                    || Number(first.room_priority ?? 100) - Number(second.room_priority ?? 100)
+                    || first.name.localeCompare(second.name, 'sr')
+                ));
                 buildingRooms.forEach((room) => {
                     const option = document.createElement('option');
                     option.value = room.id;
@@ -446,7 +507,12 @@ function renderExamCalendar(data) {
                 contentRoot.appendChild(topBar);
                 if (exam.kind === 'oral' && exam.can_delete) {
                     left.appendChild(createCancelButton(
-                        () => deleteOralExam(exam.id).catch((error) => setStatus(error.message)),
+                        () => {
+                            if (exam.reservation_id && !window.confirm(
+                                'Овај усмени испит има резервисану салу. Отказивањем испита отказаће се и резервација сале. Да ли сте сигурни?'
+                            )) return;
+                            deleteOralExam(exam.id).catch((error) => setStatus(error.message));
+                        },
                         'Откажи усмени испит',
                     ));
                 }
@@ -504,18 +570,24 @@ function renderExamCalendar(data) {
                 }
                 if (exam.kind === 'oral' && !exam.can_delete) {
                     const overlapRow = document.createElement('div');
-                    overlapRow.className = 'oral-exam-calendar-meta';
+                    overlapRow.className = 'oral-exam-calendar-meta oral-exam-overlap-row';
                     overlapRow.textContent = exam.my_student_count === null || exam.my_student_count === undefined
-                        ? 'преклапање пријављених: непознато'
-                        : `преклапање пријављених: ${exam.my_student_count}/${exam.my_student_total}`;
+                        ? 'Преклапање: непознато'
+                        : `Преклапање: ${exam.my_student_count}/${exam.my_student_total}`;
+                    if (exam.overlap_students?.length) {
+                        overlapRow.appendChild(createOverlapStudentsButton(exam));
+                    }
                     details.appendChild(overlapRow);
                 }
                 if (exam.kind === 'written') {
                     const studentsRow = document.createElement('div');
-                    studentsRow.className = 'oral-exam-calendar-meta';
+                    studentsRow.className = 'oral-exam-calendar-meta oral-exam-overlap-row';
                     studentsRow.textContent = exam.my_student_count === null || exam.my_student_count === undefined
-                        ? 'преклапање пријављених: непознато'
-                        : `преклапање пријављених: ${exam.my_student_count}/${exam.my_student_total}`;
+                        ? 'Преклапање: непознато'
+                        : `Преклапање: ${exam.my_student_count}/${exam.my_student_total}`;
+                    if (exam.overlap_students?.length) {
+                        studentsRow.appendChild(createOverlapStudentsButton(exam));
+                    }
                     details.appendChild(studentsRow);
                 }
                 contentRoot.appendChild(details);

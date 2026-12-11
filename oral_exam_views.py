@@ -9,9 +9,13 @@ from flask_login import current_user, login_required
 from werkzeug.exceptions import HTTPException
 
 from calendar_common import is_schedule_day
-from db import execute_db, query_db
+from db import execute_db, get_db, query_db
 from occupancy import check_day
-from reservations import _create_single_reservation
+from reservations import (
+    _attendance_count_for_event,
+    _can_cancel_on_date,
+    _create_single_reservation,
+)
 from semester import current_semester_id, semester_by_id
 from semester_utils import semester_display_name
 
@@ -195,6 +199,31 @@ def _application_usernames_for_course(course_code, term_code, group_ids=None):
     return {str(row["student_username"]) for row in rows}
 
 
+def _student_details(usernames):
+    """Return display-safe student details for an overlap list."""
+    usernames = sorted(str(username) for username in usernames)
+    if not usernames:
+        return []
+    placeholders = ",".join("?" for _ in usernames)
+    rows = query_db(
+        f"""
+        SELECT username, student_index, surname, given_name
+        FROM students
+        WHERE username IN ({placeholders})
+        ORDER BY surname, given_name, student_index
+        """,
+        tuple(usernames),
+    )
+    return [
+        {
+            "username": row["username"],
+            "student_index": row["student_index"],
+            "name": f"{row['surname']} {row['given_name']}".strip(),
+        }
+        for row in rows
+    ]
+
+
 def _exam_overlap_count(exam, own_session_id, term_code):
     """Return the exact applicant intersection for one written exam."""
     selected_group_ids = [
@@ -225,7 +254,11 @@ def _exam_overlap_count(exam, own_session_id, term_code):
         )
     }
     overlap = own_group_applicants & exam_applicants
-    return len(overlap), [group_names[group_id] for group_id in selected_group_ids if group_id in group_names]
+    return (
+        len(overlap),
+        [group_names[group_id] for group_id in selected_group_ids if group_id in group_names],
+        _student_details(overlap),
+    )
 
 
 def written_exams_for_session(
@@ -299,7 +332,7 @@ def written_exams_for_session(
     own_student_total = len(own_applicants)
     for row in rows:
         exam = dict(row)
-        count, group_names = _exam_overlap_count(
+        count, group_names, overlap_students = _exam_overlap_count(
             exam,
             session_id,
             term_code,
@@ -313,6 +346,7 @@ def written_exams_for_session(
             if count is not None and own_student_total
             else None
         )
+        exam["overlap_students"] = overlap_students
         exam["group_names"] = ",".join(group_names)
         exam.pop("selected_group_ids", None)
         result.append(exam)
@@ -382,12 +416,30 @@ def oral_exams_for_session(session_id, academic_year_start, term_code):
             if own_student_total
             else None
         )
+        exam["overlap_students"] = _student_details(own_applicants & oral_applicants)
         result.append(exam)
     return result
 
 
 def room_options():
-    return [dict(row) for row in query_db("SELECT id, name FROM rooms ORDER BY name")]
+    return [
+        dict(row)
+        for row in query_db(
+            """
+            SELECT r.id, r.name, r.building_name,
+                   COALESCE(bl.priority, 100) AS building_priority,
+                   COALESCE(r.display_order, 100) AS display_order,
+                   COALESCE(r.priority, 100) AS room_priority
+            FROM rooms r
+            LEFT JOIN building_locations bl ON bl.building_name = r.building_name
+            WHERE r.type IS NULL OR r.type != ?
+            ORDER BY COALESCE(bl.priority, 100),
+                     COALESCE(r.display_order, 100),
+                     COALESCE(r.priority, 100), r.name
+            """,
+            ("teacher_office",),
+        )
+    ]
 
 
 def selection_data():
@@ -593,8 +645,12 @@ def _available_rooms_for_interval(exam_date, start_hour, end_hour):
 
     rows = query_db(
         f"""
-        SELECT r.id, r.name, r.building_name
+        SELECT r.id, r.name, r.building_name,
+               COALESCE(bl.priority, 100) AS building_priority,
+               COALESCE(r.display_order, 100) AS display_order,
+               COALESCE(r.priority, 100) AS room_priority
         FROM rooms r
+        LEFT JOIN building_locations bl ON bl.building_name = r.building_name
         WHERE (r.type IS NULL OR r.type != 'teacher_office')
           AND NOT EXISTS (
               SELECT 1
@@ -605,7 +661,9 @@ def _available_rooms_for_interval(exam_date, start_hour, end_hour):
                 AND ? < res.end_slot
           )
           {schedule_conflict_sql}
-        ORDER BY r.name
+        ORDER BY COALESCE(bl.priority, 100),
+                 COALESCE(r.display_order, 100),
+                 COALESCE(r.priority, 100), r.name
         """,
         [exam_date, end_hour, start_hour, *schedule_params],
     )
@@ -676,9 +734,13 @@ def reserve_room_for_oral_exam(schedule_id):
 @bp.route("/oral_exams_schedule/<int:schedule_id>", methods=["DELETE"])
 @login_required
 def delete_oral_exam(schedule_id):
-    """Delete an oral-exam term owned by the logged-in teacher."""
+    """Delete an oral-exam term and its linked room reservation."""
     schedule = query_db(
-        "SELECT id, teacher_username FROM oral_exam_schedule WHERE id = ?",
+        """
+        SELECT id, teacher_username, reservation_id, exam_date
+        FROM oral_exam_schedule
+        WHERE id = ?
+        """,
         (schedule_id,),
         one=True,
     )
@@ -687,5 +749,19 @@ def delete_oral_exam(schedule_id):
     if schedule["teacher_username"] != current_user.username:
         return jsonify({"error": "Немате дозволу да откажете овај усмени испит."}), 403
 
-    execute_db("DELETE FROM oral_exam_schedule WHERE id = ?", (schedule_id,))
+    reservation_id = schedule["reservation_id"]
+    if reservation_id is not None:
+        attendance_count = _attendance_count_for_event(
+            "reservation", reservation_id, schedule["exam_date"]
+        )
+        if not _can_cancel_on_date(schedule["exam_date"], attendance_count):
+            return jsonify({
+                "error": "Салу није могуће отказати за прошли датум или након евидентираног присуства."
+            }), 409
+
+    database = get_db()
+    if reservation_id is not None:
+        database.execute("DELETE FROM reservations WHERE id = ?", (reservation_id,))
+    database.execute("DELETE FROM oral_exam_schedule WHERE id = ?", (schedule_id,))
+    database.commit()
     return jsonify({"success": True}), 200
