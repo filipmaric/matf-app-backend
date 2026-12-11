@@ -128,6 +128,8 @@ def occupancy():
         datetime.datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         abort(400, "Неисправан формат датума. Очекивани формат је ГГГГ-ММ-ДД.")
+    building = request.args.get("building", "").strip() or None
+
 
     kind, week_day, dow = check_day(date)
     result = {}
@@ -159,6 +161,13 @@ def occupancy():
               AND wxc.date = ?
         WHERE ws.day_of_week = ?
           AND ? BETWEEN s.start_date AND s.end_date
+        """
+        weekly_params = [date, dow, date]
+        if building is not None:
+            q += " AND r.building_name = ?"
+            weekly_params.append(building)
+        weekly_params.append(TEACHER_OFFICE_ROOM_TYPE)
+        q += """
           AND (r.type IS NULL OR r.type != ?)
         GROUP BY ws.id,
           ws.room_id,
@@ -171,7 +180,7 @@ def occupancy():
           t.name,
           t.username;
          """
-        for r in query_db(q, (date, dow, date, TEACHER_OFFICE_ROOM_TYPE)):
+        for r in query_db(q, tuple(weekly_params)):
             if bool(r["is_canceled"]):
                 overlap = query_db(
                     """
@@ -223,7 +232,11 @@ def occupancy():
     FROM reservations JOIN rooms r ON reservations.room_id = r.id
     WHERE date = ?
     """
-    for r in query_db(q2, (date,)):
+    reservation_params = [date]
+    if building is not None:
+        q2 += " AND r.building_name = ?"
+        reservation_params.append(building)
+    for r in query_db(q2, tuple(reservation_params)):
         room_id = str(r["room_id"])
         attendance_count = _attendance_count_for_event("reservation", r["id"], date)
         can_cancel = _can_cancel_reservation_on_date(

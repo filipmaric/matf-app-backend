@@ -8,6 +8,9 @@ const subtitle = document.getElementById("live-subtitle");
 const liveTime = document.getElementById("live-time");
 const liveDate = document.getElementById("live-date");
 const fullscreenToggle = document.getElementById("fullscreen-toggle");
+const urlParams = new URLSearchParams(location.search);
+const requestedBuilding = urlParams.get("building");
+const fullscreenLayoutRequested = ["1", "true", "yes"].includes((urlParams.get("fullscreen") || "").toLowerCase());
 
 let rooms = [];
 let occupancy = null;
@@ -121,11 +124,10 @@ function setupBuildings() {
         const priorityDifference = (priorities.get(a) ?? 999) - (priorities.get(b) ?? 999);
         return priorityDifference || a.localeCompare(b, "sr");
     });
-    const requested = new URLSearchParams(location.search).get("building");
     for (const name of buildings) {
         const option = document.createElement("option"); option.value = name; option.textContent = name; buildingSelect.appendChild(option);
     }
-    if (requested && buildings.includes(requested)) buildingSelect.value = requested;
+    if (requestedBuilding && buildings.includes(requestedBuilding)) buildingSelect.value = requestedBuilding;
     rotationIndex = Math.max(0, buildings.indexOf(getSelectedBuilding()));
     buildingSelect.addEventListener("change", () => { rotationIndex = Math.max(0, buildings.indexOf(getSelectedBuilding())); restartRotation(); render(); });
 }
@@ -139,7 +141,8 @@ function restartRotation() {
 async function refresh() {
     try {
         const today = localDate();
-        const [roomData, occupancyData] = await Promise.all([rooms.length ? Promise.resolve(rooms) : getJson("/rooms"), getJson(`/occupancy?date=${today}`)]);
+        const buildingParam = requestedBuilding ? `&building=${encodeURIComponent(requestedBuilding)}` : "";
+        const [roomData, occupancyData] = await Promise.all([rooms.length ? Promise.resolve(rooms) : getJson("/rooms"), getJson(`/occupancy?date=${today}${buildingParam}`)]);
         rooms = roomData; occupancy = occupancyData;
         if (!buildings.length) { setupBuildings(); restartRotation(); }
         render();
@@ -161,8 +164,9 @@ function scheduleHourlyRefresh() {
 }
 
 updateClock();
+setFullscreenState(fullscreenLayoutRequested);
 fullscreenToggle.addEventListener("click", () => toggleFullscreen().catch((error) => console.error("Fullscreen failed", error)));
-document.addEventListener("fullscreenchange", () => setFullscreenState(Boolean(document.fullscreenElement)));
+document.addEventListener("fullscreenchange", () => setFullscreenState(Boolean(document.fullscreenElement) || fullscreenLayoutRequested));
 setInterval(updateClock, 30000);
 scheduleHourlyRefresh();
 refresh();

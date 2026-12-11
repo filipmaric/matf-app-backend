@@ -195,6 +195,19 @@ def test_multiple_rooms(client, db):
 
     assert len(data["rooms"]) == 2    
 
+def test_occupancy_can_filter_by_building(client, db):
+    first_room = db.room("R1", building_name="A")
+    second_room = db.room("R2", building_name="B")
+    db.reservation(first_room, "2026-03-09", 2, 4, description="first")
+    db.reservation(second_room, "2026-03-09", 2, 4, description="second")
+
+    response = client.get("/occupancy?date=2026-03-09&building=A")
+
+    assert response.status_code == 200
+    rooms = response.get_json()["rooms"]
+    assert set(rooms) == {str(first_room)}
+    assert rooms[str(first_room)][0]["description"] == "first"
+
 def test_canceled_class(client, db):
     s = db.schedule()
 
