@@ -12,6 +12,20 @@ const DAY_NAMES = [
     'недеља',
 ];
 
+let attendanceRefreshTimer = null;
+let attendanceRefreshAtMs = null;
+let attendanceRefreshInProgress = false;
+let serverClockOffsetMs = 0;
+
+function syncServerClock(serverNowMs) {
+    const value = Number(serverNowMs);
+    if (Number.isFinite(value)) serverClockOffsetMs = value - Date.now();
+}
+
+function serverNowMs() {
+    return Date.now() + serverClockOffsetMs;
+}
+
 function formatCourseType(type) {
     const normalized = String(type || '').toLowerCase();
     const labels = {
@@ -35,6 +49,84 @@ function buildMainTimetableUrl(date, roomId = null, hour = null) {
         params.set('hour', String(hour));
     }
     return `${basePath}/?${params.toString()}`;
+}
+
+function buildAttendanceUrl(kind, eventId, date) {
+    const basePath = window.APP_CONFIG?.BASE_PATH || '';
+    return `${basePath}/attendance/${kind}/${eventId}/${date}`;
+}
+
+function createAttendanceButton(kind, eventId, date, title = 'QR код за присуство') {
+    if (!date) return null;
+    const link = document.createElement('a');
+    link.href = buildAttendanceUrl(kind, eventId, date);
+    link.className = 'attendance-btn';
+    link.title = title;
+    link.setAttribute('aria-label', 'Отвори QR код за присуство');
+    link.innerHTML = `
+        <svg class="attendance-qr-icon" viewBox="0 0 21 21" aria-hidden="true" focusable="false">
+            <path d="M1 1h7v7H1zM3 3v3h3V3zM13 1h7v7h-7zM15 3v3h3v-3zM1 13h7v7H1zM3 15v3h3v-3zM11 11h3v3h-3zM16 11h2v2h-2zM14 15h3v2h-3zM18 15h2v5h-2zM11 17h2v3h-2zM15 18h2v2h-2zM9 9h2v2H9zM11 15h2v2h-2zM9 13h2v2H9z" />
+        </svg>
+    `;
+    return link;
+}
+
+function createReservationAttendanceButton(reservation) {
+    if (reservation.attendance_open !== true) return null;
+    return createAttendanceButton('reservation', reservation.id, reservation.date);
+}
+
+function createWeeklyAttendanceButton(session) {
+    if (session.attendance_open_today !== true) return null;
+    return createAttendanceButton('weekly', session.weekly_session_id, session.attendance_date);
+}
+
+function appendAttendanceButtonToCell(cell, button) {
+    if (!button) return;
+    const content = document.createElement('span');
+    content.className = 'reservation-cell-content';
+    content.textContent = cell.textContent;
+    cell.textContent = '';
+    cell.classList.add('reservation-attendance-cell');
+    cell.append(content, button);
+}
+
+function scheduleAttendanceRefresh(data, selectedSemesterId) {
+    if (attendanceRefreshTimer !== null) {
+        clearTimeout(attendanceRefreshTimer);
+        attendanceRefreshTimer = null;
+    }
+    const refreshTimes = (data.courses || [])
+        .flatMap((course) => course.sessions || [])
+        .map((session) => Number(session.attendance_refresh_at_ms))
+        .filter((value) => Number.isFinite(value) && value > serverNowMs());
+    attendanceRefreshAtMs = refreshTimes.length ? Math.min(...refreshTimes) : null;
+    if (attendanceRefreshAtMs === null) return;
+
+    const delay = Math.max(0, attendanceRefreshAtMs - serverNowMs());
+    attendanceRefreshTimer = setTimeout(() => {
+        attendanceRefreshTimer = null;
+        refreshAttendanceIfNeeded(selectedSemesterId);
+    }, delay);
+}
+
+function refreshAttendanceOnResume() {
+    refreshAttendanceIfNeeded();
+}
+
+async function refreshAttendanceIfNeeded(selectedSemesterId = null) {
+    if (
+        attendanceRefreshInProgress
+        || attendanceRefreshAtMs === null
+        || serverNowMs() < attendanceRefreshAtMs
+    ) return;
+    attendanceRefreshInProgress = true;
+    const select = document.getElementById('semester-select');
+    try {
+        await loadReservations(selectedSemesterId || select?.value || null);
+    } finally {
+        attendanceRefreshInProgress = false;
+    }
 }
 
 function getAttendanceFocus() {
@@ -451,6 +543,9 @@ function renderPersonalReservations(container, reservations) {
             tr.appendChild(td);
         });
 
+        const attendanceButton = createReservationAttendanceButton(reservation);
+        appendAttendanceButtonToCell(tr.lastElementChild, attendanceButton);
+
         tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -785,6 +880,8 @@ function renderCourseOverview(container, courses, semesterId, focus = null) {
                 cell.textContent = value;
                 row.appendChild(cell);
             });
+            const attendanceButton = createWeeklyAttendanceButton(session);
+            appendAttendanceButtonToCell(row.lastElementChild, attendanceButton);
             tbody.appendChild(row);
         });
         table.appendChild(tbody);
@@ -1035,6 +1132,7 @@ function populateSemesterSelect(select, semesters, selectedId) {
 
 async function loadReservations(selectedSemesterId = null) {
     const data = await API.getMyReservations(selectedSemesterId);
+    syncServerClock(data.server_now_ms);
     const attendanceFocus = getAttendanceFocus();
     const select = document.getElementById('semester-select');
     const personalContainer = document.getElementById('personal-reservations');
@@ -1073,6 +1171,7 @@ async function loadReservations(selectedSemesterId = null) {
         data.selected_semester ? data.selected_semester.id : null,
         attendanceFocus,
     );
+    scheduleAttendanceRefresh(data, data.selected_semester ? data.selected_semester.id : null);
 }
 
 const App = {
@@ -1090,6 +1189,9 @@ const App = {
         select.addEventListener('change', async () => {
             await loadReservations(select.value);
         });
+
+        document.addEventListener('visibilitychange', refreshAttendanceOnResume);
+        window.addEventListener('focus', refreshAttendanceOnResume);
 
         await loadReservations();
     },

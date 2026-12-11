@@ -83,6 +83,10 @@ export const API = {
         const res = await fetch(getUrl("/rooms"));
         return handleResponse(res);
     },
+    async getServerTime() {
+        const res = await fetch(getUrl("/server-time"), { cache: "no-store" });
+        return handleResponse(res, "Грешка при учитавању времена сервера");
+    },
     async getMyReservations(semesterId) {
         const suffix = semesterId ? `?semester_id=${semesterId}` : "";
         const res = await fetch(getUrl(`/my_reservations_data${suffix}`));

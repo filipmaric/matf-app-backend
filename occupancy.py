@@ -13,6 +13,11 @@ from room_common import TEACHER_OFFICE_ROOM_TYPE
 
 
 bp = Blueprint("occupancy", __name__)
+def server_now_ms():
+    """Return the current server time as an epoch timestamp in milliseconds."""
+    return int(datetime.datetime.now().astimezone().timestamp() * 1000)
+
+
 
 
 # Room list and occupancy helpers.
@@ -57,6 +62,12 @@ def list_rooms():
     ]
 
     return jsonify(rooms_list)
+@bp.route("/server-time")
+def server_time():
+    """Return the server clock used by browser-side time indicators."""
+    return jsonify({"now_ms": server_now_ms()})
+
+
 
 
 def iso_to_weekday(date_str):
@@ -279,7 +290,13 @@ def occupancy():
                         other["conflict_details"].append(_conflict_details(item))
             items.sort(key=lambda x: x["start"])
 
-    return jsonify({"date": date, "kind": kind, "week_day": dow, "rooms": result})
+    return jsonify({
+        "date": date,
+        "kind": kind,
+        "week_day": dow,
+        "rooms": result,
+        "server_now_ms": server_now_ms(),
+    })
 
 
 def _conflict_details(item):

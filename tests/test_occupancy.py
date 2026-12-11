@@ -105,6 +105,13 @@ def test_occupancy_missing_date(client):
     assert r.status_code == 400
 
 
+def test_server_time_returns_epoch_milliseconds(client):
+    response = client.get("/server-time")
+
+    assert response.status_code == 200
+    assert isinstance(response.get_json()["now_ms"], int)
+
+
 def test_occupancy_empty_colloquium_day_returns_empty_rooms(client, db):
     db.execute(
         "INSERT INTO days (date, kind, week_day) VALUES (?, ?, ?)",
@@ -114,7 +121,9 @@ def test_occupancy_empty_colloquium_day_returns_empty_rooms(client, db):
     response = client.get("/occupancy?date=2026-11-24")
 
     assert response.status_code == 200
-    assert response.get_json() == {
+    payload = response.get_json()
+    assert payload.pop("server_now_ms") > 0
+    assert payload == {
         "date": "2026-11-24",
         "kind": "colloquium",
         "week_day": 1,
@@ -194,6 +203,7 @@ def test_multiple_rooms(client, db):
     data = r.get_json()
 
     assert len(data["rooms"]) == 2    
+
 
 def test_occupancy_can_filter_by_building(client, db):
     first_room = db.room("R1", building_name="A")

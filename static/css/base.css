@@ -1320,6 +1320,21 @@ body {
     outline-offset: -2px;
 }
 
+.reservation-attendance-cell {
+    white-space: nowrap;
+}
+
+.reservation-cell-content {
+    display: inline-block;
+    width: calc(100% - 1.2rem - 8px);
+    text-align: center;
+    vertical-align: middle;
+}
+
+.reservation-attendance-cell .attendance-btn {
+    transform: translateX(4px);
+}
+
 .attendance-summary-count {
     color: #555;
 }

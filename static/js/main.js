@@ -13,6 +13,19 @@ function formatLocalDate(date) {
     ].join("-");
 }
 
+const ServerClock = {
+    offsetMs: 0,
+
+    sync(serverNowMs) {
+        const value = Number(serverNowMs);
+        if (Number.isFinite(value)) this.offsetMs = value - Date.now();
+    },
+
+    now() {
+        return new Date(Date.now() + this.offsetMs);
+    },
+};
+
 ////////////////////////////////////////////////////////////////////////////////
 // Session data and login/logout UI elements
 ////////////////////////////////////////////////////////////////////////////////
@@ -80,8 +93,8 @@ const TableManager = {
     },
 
     updateCurrentTimeIndicators(date) {
-        const today = formatLocalDate(new Date());
-        const now = new Date();
+        const now = ServerClock.now();
+        const today = formatLocalDate(now);
         const currentMinutes = now.getHours() * 60 + now.getMinutes();
         const startMinutes = 8 * 60;
         const endMinutes = 21 * 60;
@@ -358,12 +371,14 @@ const App = {
 
 	// Set today's date
         const dateInput = document.getElementById("date-input");
+        const serverTime = await API.getServerTime();
+        ServerClock.sync(serverTime.now_ms);
         const params = new URLSearchParams(window.location.search);
         const date = params.get('date');
         if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
             dateInput.value = date;
            console.log(date);
-        } if (!dateInput.value) dateInput.value = formatLocalDate(new Date());
+        } if (!dateInput.value) dateInput.value = formatLocalDate(ServerClock.now());
 
         // Load rooms
         const rooms = await API.getRooms();
@@ -393,6 +408,7 @@ const App = {
         const date = document.getElementById("date-input").value;
 	// Load the data and display it
         const data = await API.getOccupancy(date);
+        ServerClock.sync(data.server_now_ms);
         TableManager.render(data);
         this.scrollToRequestedSlot();
 	// If the user is logged in, enable reservations with drag & drop

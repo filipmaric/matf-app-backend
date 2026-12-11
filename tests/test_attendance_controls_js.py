@@ -15,6 +15,12 @@ MAIN_SCRIPT = (
     / "js"
     / "main.js"
 )
+MY_RESERVATIONS_SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "static"
+    / "js"
+    / "myReservations.js"
+)
 
 
 def test_attendance_button_remains_for_events_with_registered_students():
@@ -23,6 +29,40 @@ def test_attendance_button_remains_for_events_with_registered_students():
     assert "appendAttendanceBtn(" in source
     assert "attendance-qr-icon" in source
     assert "Погледај пријављене студенте" in source
+
+
+def test_main_weekly_qr_uses_server_flag_when_client_clock_is_shifted():
+    source = CELL_RENDERERS.read_text(encoding="utf-8")
+
+    assert "cellData.attendance_open !== false" in source
+    assert '"weekly"' in source
+    assert "new Date(" not in source
+
+
+def test_main_personal_reservation_qr_uses_server_flag_when_client_clock_is_shifted():
+    source = CELL_RENDERERS.read_text(encoding="utf-8")
+
+    assert "cellData.attendance_open !== false" in source
+    assert '"reservation"' in source
+    assert "new Date(" not in source
+
+
+def test_my_reservations_qr_buttons_use_server_flags_when_client_clock_is_shifted():
+    source = MY_RESERVATIONS_SCRIPT.read_text(encoding="utf-8")
+
+    assert "reservation.attendance_open !== true" in source
+    assert "session.attendance_open_today !== true" in source
+    assert "data.server_now_ms" in source
+    assert "new Date(" not in source
+
+
+def test_joined_two_hour_weekly_cell_keeps_qr_button_for_second_hour():
+    source = MAIN_SCRIPT.read_text(encoding="utf-8")
+
+    assert "if (prev && prev.key === contentKey)" in source
+    assert "prev.td.rowSpan++" in source
+    assert "cellData.attendance_open !== false" in CELL_RENDERERS.read_text(encoding="utf-8")
+    assert source.index("prev.td.rowSpan++") < source.index("render(cellData, data.date, hour, td, ctx)")
 
 
 def test_occupancy_conflicts_are_visually_marked():
