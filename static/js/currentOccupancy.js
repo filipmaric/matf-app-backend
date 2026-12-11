@@ -49,12 +49,19 @@ function setupFullScheduleQr() {
 }
 
 function alignFullScheduleQr() {
-    const qr = document.getElementById("full-schedule-qr");
-    const roomCards = document.querySelectorAll("#live-building .room-card");
-    const lastRoom = roomCards[roomCards.length - 1];
-    if (!qr || !lastRoom) return;
-    qr.style.top = `${Math.max(18, Math.round(lastRoom.getBoundingClientRect().top))}px`;
-    qr.style.bottom = "auto";
+    requestAnimationFrame(() => {
+        const qr = document.getElementById("full-schedule-qr");
+        const roomCards = document.querySelectorAll("#live-building .room-card");
+        const lastRoom = roomCards[roomCards.length - 1];
+        if (!qr) return;
+        if (!lastRoom) {
+            qr.style.top = "";
+            qr.style.bottom = "18px";
+            return;
+        }
+        qr.style.top = `${Math.max(18, Math.round(lastRoom.getBoundingClientRect().top))}px`;
+        qr.style.bottom = "auto";
+    });
 }
 
 async function toggleFullscreen() {
@@ -185,6 +192,7 @@ updateClock();
 setFullscreenState(fullscreenLayoutRequested);
 setupFullScheduleQr();
 window.addEventListener("resize", alignFullScheduleQr);
+if (window.ResizeObserver) new ResizeObserver(alignFullScheduleQr).observe(buildingView);
 fullscreenToggle.addEventListener("click", () => toggleFullscreen().catch((error) => console.error("Fullscreen failed", error)));
 document.addEventListener("fullscreenchange", () => setFullscreenState(Boolean(document.fullscreenElement) || fullscreenLayoutRequested));
 setInterval(updateClock, 30000);
