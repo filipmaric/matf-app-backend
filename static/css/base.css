@@ -56,8 +56,9 @@ body {
 .room-busy p { margin-top: 5px; }
 .fullscreen-toggle { align-self: flex-start; border: 1px solid #c9c9c9; border-radius: 4px; padding: 10px 13px; background: #f1f1f1; color: #222; font: inherit; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .fullscreen-toggle:hover, .fullscreen-toggle:focus-visible { background: #e8e8e8; border-color: #2563eb; }
-.full-schedule-qr { display: none; }
+.full-schedule-qr { display: none; visibility: hidden; }
 .live-fullscreen .full-schedule-qr { position: fixed; right: max(18px, calc((100vw - 1500px) / 2 + 8px)); bottom: 18px; z-index: 20; display: flex; flex-direction: column; align-items: center; gap: 3px; width: 126px; padding: 4px; border-radius: 0; background: transparent; color: #bfdbfe; box-shadow: none; opacity: 1; text-decoration: none; font-size: .7rem; font-weight: 700; }
+.live-fullscreen .full-schedule-qr.is-aligned { visibility: visible; }
 .live-fullscreen .full-schedule-qr:hover, .live-fullscreen .full-schedule-qr:focus-visible { opacity: 1; text-decoration: underline; }
 .full-schedule-qr img { display: block; width: 112px; height: 112px; image-rendering: pixelated; }
 .live-fullscreen { background: #1f2937; margin: 0; overflow-y: auto; }

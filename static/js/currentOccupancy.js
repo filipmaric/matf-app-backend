@@ -54,6 +54,7 @@ function alignFullScheduleQr() {
         const roomCards = document.querySelectorAll("#live-building .room-card");
         const lastRoom = roomCards[roomCards.length - 1];
         if (!qr) return;
+        qr.classList.remove("is-aligned");
         if (!lastRoom) {
             qr.style.top = "";
             qr.style.bottom = "18px";
@@ -61,6 +62,7 @@ function alignFullScheduleQr() {
         }
         qr.style.top = `${Math.max(18, Math.round(lastRoom.getBoundingClientRect().top))}px`;
         qr.style.bottom = "auto";
+        requestAnimationFrame(() => qr.classList.add("is-aligned"));
     });
 }
 
