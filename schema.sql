@@ -272,6 +272,42 @@ CREATE TABLE attendance_spot_check_flags (
 
 CREATE INDEX idx_weekly_sessions_day_room_start ON weekly_sessions(day_of_week, room_id, start_slot);
 
+CREATE TABLE special_timetable_items (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL,
+    teacher_username TEXT,
+    FOREIGN KEY(teacher_username) REFERENCES teachers(username) ON DELETE SET NULL
+);
+
+CREATE TABLE special_weekly_sessions (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL,
+    semester_id INTEGER NOT NULL,
+    room_id INTEGER NOT NULL,
+    day_of_week INTEGER NOT NULL CHECK(day_of_week BETWEEN 0 AND 6),
+    start_slot INTEGER NOT NULL,
+    end_slot INTEGER NOT NULL CHECK(end_slot > start_slot),
+    source_key TEXT NOT NULL,
+    FOREIGN KEY(item_id) REFERENCES special_timetable_items(id) ON DELETE CASCADE,
+    FOREIGN KEY(semester_id) REFERENCES semesters(id) ON DELETE CASCADE,
+    FOREIGN KEY(room_id) REFERENCES rooms(id),
+    UNIQUE(semester_id, source_key)
+);
+
+CREATE TABLE special_weekly_cancellations (
+    id INTEGER PRIMARY KEY,
+    special_weekly_session_id INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    username TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(special_weekly_session_id, date),
+    FOREIGN KEY(special_weekly_session_id) REFERENCES special_weekly_sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX idx_special_weekly_sessions_day_room_start
+    ON special_weekly_sessions(day_of_week, room_id, start_slot);
+
 CREATE TABLE students (
     username TEXT PRIMARY KEY,
     student_index TEXT NOT NULL,

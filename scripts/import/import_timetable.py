@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import db as mydb
 from semester_utils import parse_semester_display_name
-from lib.timetable_common import find_session_ids, get_latest_semester_id, get_room_id, parse_line
+from lib.timetable_common import DAY_MAP, find_session_ids, get_latest_semester_id, get_room_id, parse_line
 
 
 COURSE_TYPE_TO_DATABASE = {
@@ -204,6 +204,60 @@ def resolve_session_id(
     return int(session_ids[0]), False
 
 
+def parse_special_line(line: str):
+    parts = line.strip().split("_")
+    if len(parts) != 5:
+        return None
+    code, day_str, start_raw, end_raw, room_code = parts
+    if day_str not in {"pon", "uto", "sre", "cet", "pet", "sub", "ned"}:
+        raise ValueError(f"Invalid day: {day_str}")
+    try:
+        start_slot = int(start_raw)
+        end_slot = int(end_raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid slot in special timetable row: {line.strip()}") from exc
+    if start_slot >= end_slot:
+        raise ValueError(f"Invalid slot range in special timetable row: {line.strip()}")
+    return code.casefold(), DAY_MAP[day_str], start_slot, end_slot, room_code
+
+
+def existing_special_sessions(cur: sqlite3.Cursor, semester_id: int) -> dict[str, int]:
+    rows = cur.execute(
+        "SELECT id, source_key FROM special_weekly_sessions WHERE semester_id = ?",
+        (semester_id,),
+    ).fetchall()
+    return {str(row["source_key"]): int(row["id"]) for row in rows}
+
+
+def insert_special_weekly_session(cur, parsed, semester_id, source_key, existing_id=None):
+    code, day_of_week, start_slot, end_slot, room_code = parsed
+    room_id = get_room_id(cur, room_code)
+    item = cur.execute(
+        "SELECT id FROM special_timetable_items WHERE code = ?", (code,)
+    ).fetchone()
+    if item is None:
+        raise ValueError(f"unknown special timetable code: {code}")
+    if existing_id is None:
+        cur.execute(
+            """
+            INSERT INTO special_weekly_sessions
+                (item_id, semester_id, room_id, day_of_week, start_slot, end_slot, source_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (item[0], semester_id, room_id, day_of_week, start_slot, end_slot, source_key),
+        )
+        return int(cur.lastrowid)
+    cur.execute(
+        """
+        UPDATE special_weekly_sessions
+        SET item_id = ?, room_id = ?, day_of_week = ?, start_slot = ?, end_slot = ?
+        WHERE id = ?
+        """,
+        (item[0], room_id, day_of_week, start_slot, end_slot, existing_id),
+    )
+    return existing_id
+
+
 def insert_weekly_session(
     cur: sqlite3.Cursor,
     parsed,
@@ -319,12 +373,38 @@ def main(argv=None):
             cur.execute("PRAGMA foreign_keys = ON")
             semester_id = resolve_semester_id(cur, args.semester)
             existing_sessions = existing_weekly_sessions(cur, semester_id)
+            existing_special = existing_special_sessions(cur, semester_id)
             retained_ids: set[int] = set()
+            retained_special_ids: set[int] = set()
             next_id = next_weekly_session_id(cur)
 
             with source_path.open("r", encoding="utf-8") as handle:
                 for index, line in enumerate(handle, start=1):
                     if not line.strip():
+                        continue
+
+                    try:
+                        special_parsed = parse_special_line(line)
+                    except ValueError as exc:
+                        skipped_rows += 1
+                        print(f"SKIP\trow={index}\treason={exc}")
+                        continue
+                    if special_parsed is not None:
+                        source_key = line.strip()
+                        try:
+                            special_id = insert_special_weekly_session(
+                                cur,
+                                special_parsed,
+                                semester_id,
+                                source_key,
+                                existing_special.get(source_key),
+                            )
+                        except ValueError as exc:
+                            skipped_rows += 1
+                            print(f"SKIP\trow={index}\treason={exc}")
+                            continue
+                        retained_special_ids.add(special_id)
+                        imported_rows += 1
                         continue
 
                     try:
@@ -391,6 +471,11 @@ def main(argv=None):
             stale_ids = set(existing_sessions.values()) - retained_ids
             for stale_id in stale_ids:
                 cur.execute("DELETE FROM weekly_sessions WHERE id = ?", (stale_id,))
+            stale_special_ids = set(existing_special.values()) - retained_special_ids
+            for stale_id in stale_special_ids:
+                cur.execute(
+                    "DELETE FROM special_weekly_sessions WHERE id = ?", (stale_id,)
+                )
 
         print(
             f"Synchronized timetable for semester {args.semester or '(latest)'} "

@@ -369,3 +369,77 @@ def cancel_weekly_session_for_date():
     )
 
     return jsonify({'success': True, 'canceled': True})
+
+
+@bp.route('/special_weekly_session_cancel', methods=['POST'])
+@login_or_service_required
+def cancel_special_weekly_session_for_date():
+    """Toggle cancellation for a non-course weekly timetable occurrence."""
+    limited = enforce_rate_limit("reservation", *RATE_LIMITS["reservation"])
+    if limited is not None:
+        return limited
+
+    data = request.get_json() or {}
+    session_id = data.get("special_weekly_session_id")
+    date = data.get("date")
+    if not session_id or not date:
+        return jsonify({"error": "Идентификатор посебног термина и датум су обавезни."}), 400
+    try:
+        datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        return jsonify({"error": "Неисправан формат датума."}), 400
+
+    kind, _week_day, dow = check_day(date)
+    if not is_schedule_day(kind):
+        return jsonify({"error": "Изабрани датум није радни дан."}), 400
+
+    row = query_db(
+        """
+        SELECT sws.id, sws.room_id, sws.start_slot, sws.end_slot,
+               i.teacher_username
+        FROM special_weekly_sessions sws
+        JOIN special_timetable_items i ON i.id = sws.item_id
+        JOIN semesters s ON s.id = sws.semester_id
+        WHERE sws.id = ? AND sws.day_of_week = ?
+          AND ? BETWEEN s.start_date AND s.end_date
+        """,
+        (session_id, dow, date),
+        one=True,
+    )
+    if not row:
+        return jsonify({"error": "Посебни недељни термин није пронађен."}), 404
+    if not _can_cancel_weekly_on_date(date, row["end_slot"], 0):
+        return jsonify({"error": "Термин више није могуће изменити."}), 409
+
+    is_service = getattr(g, "service_auth", False)
+    if not is_service and current_user.is_authenticated:
+        owner = row["teacher_username"]
+        if not (check_if_admin(current_user.username) or owner == current_user.username):
+            return jsonify({"error": "Приступ није дозвољен."}), 403
+    username = current_user.username if (current_user.is_authenticated and not is_service) else "service"
+
+    existing = query_db(
+        "SELECT id FROM special_weekly_cancellations WHERE special_weekly_session_id = ? AND date = ?",
+        (session_id, date),
+        one=True,
+    )
+    if existing:
+        conflict = query_db(
+            """
+            SELECT 1 FROM reservations
+            WHERE room_id = ? AND date = ?
+              AND start_slot < ? AND ? < end_slot
+            """,
+            (row["room_id"], date, row["end_slot"], row["start_slot"]),
+            one=True,
+        )
+        if conflict:
+            return jsonify({"error": "Отказани термин није могуће обновити јер постоји резервација."}), 409
+        execute_db("DELETE FROM special_weekly_cancellations WHERE id = ?", (existing["id"],))
+        return jsonify({"success": True, "canceled": False})
+
+    execute_db(
+        "INSERT INTO special_weekly_cancellations (special_weekly_session_id, date, username) VALUES (?, ?, ?)",
+        (session_id, date, username),
+    )
+    return jsonify({"success": True, "canceled": True})

@@ -238,6 +238,57 @@ def occupancy():
                 }
             )
 
+        special_query = """
+        SELECT sws.id AS special_id,
+               sws.room_id,
+               r.name AS room,
+               sws.start_slot,
+               sws.end_slot,
+               i.code,
+               i.description,
+               i.teacher_username,
+               t.name AS teacher,
+               CASE WHEN swc.id IS NULL THEN 0 ELSE 1 END AS is_canceled
+        FROM special_weekly_sessions sws
+        JOIN special_timetable_items i ON i.id = sws.item_id
+        LEFT JOIN teachers t ON t.username = i.teacher_username
+        JOIN semesters s ON s.id = sws.semester_id
+        JOIN rooms r ON r.id = sws.room_id
+        LEFT JOIN special_weekly_cancellations swc
+               ON swc.special_weekly_session_id = sws.id
+              AND swc.date = ?
+        WHERE sws.day_of_week = ?
+          AND ? BETWEEN s.start_date AND s.end_date
+          AND (r.type IS NULL OR r.type != ?)
+        """
+        special_params = [date, dow, date, TEACHER_OFFICE_ROOM_TYPE]
+        if building is not None:
+            special_query += " AND r.building_name = ?"
+            special_params.append(building)
+        for r in query_db(special_query, tuple(special_params)):
+            room_id = str(r["room_id"])
+            result.setdefault(room_id, []).append(
+                {
+                    "type": "special",
+                    "special_weekly_session_id": r["special_id"],
+                    "start": r["start_slot"],
+                    "end": r["end_slot"],
+                    "lecture_id": None,
+                    "lecture_name": r["description"],
+                    "lecture_type": None,
+                    "special_code": r["code"],
+                    "teacher": r["teacher"],
+                    "teacher_username": r["teacher_username"],
+                    "room": r["room"],
+                    "groups": [],
+                    "canceled": bool(r["is_canceled"]),
+                    "attendance_open": False,
+                    "attendance_count": 0,
+                    "conflict": False,
+                    "conflict_details": [],
+                }
+            )
+
     q2 = """
     SELECT reservations.id, room_id, r.name as room, start_slot, end_slot, description, username
     FROM reservations JOIN rooms r ON reservations.room_id = r.id

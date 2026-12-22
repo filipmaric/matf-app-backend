@@ -642,6 +642,44 @@ def test_import_timetable_skips_unknown_rows(tmp_path):
     assert row["room_code"] == "406"
 
 
+def test_import_timetable_imports_special_weekly_entries(tmp_path):
+    db_path = tmp_path / "special-timetable.db"
+    timetable = tmp_path / "special-timetable.txt"
+
+    init_timetable_db(db_path)
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO special_timetable_items (code, description) VALUES (?, ?)",
+            ("semkri", "Семинар - рачунарство и информатика"),
+        )
+    conn.close()
+    write_timetable(timetable, "semkri_cet_8_10_406\n")
+
+    result = run_script([
+        "scripts/import/import_timetable.py",
+        str(db_path),
+        str(timetable),
+    ])
+
+    assert "(1 rows imported, 0 rows skipped)" in result.stdout
+    rows = fetch_all(
+        db_path,
+        """
+        SELECT i.code, i.description, i.teacher_username,
+               sws.day_of_week, sws.start_slot, sws.end_slot, r.code AS room_code
+        FROM special_weekly_sessions sws
+        JOIN special_timetable_items i ON i.id = sws.item_id
+        JOIN rooms r ON r.id = sws.room_id
+        """,
+    )
+    assert len(rows) == 1
+    assert rows[0]["code"] == "semkri"
+    assert rows[0]["description"] == "Семинар - рачунарство и информатика"
+    assert rows[0]["teacher_username"] is None
+    assert (rows[0]["day_of_week"], rows[0]["start_slot"], rows[0]["end_slot"], rows[0]["room_code"]) == (3, 8, 10, "406")
+
+
 @pytest.mark.parametrize(
     ("encoding", "delimiter"),
     [("utf-16", ","), ("utf-8", ","), ("utf-8", "\t"), ("utf-8-sig", "\t")],

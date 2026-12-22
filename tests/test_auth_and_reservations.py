@@ -1392,3 +1392,71 @@ def test_weekly_session_cancel_validation(client, db):
         json={"weekly_session_id": 9999, "date": "2026-03-09"},
     )
     assert r.status_code == 404
+
+
+def test_special_weekly_session_cancel_requires_admin_or_assigned_teacher(
+    client, db, monkeypatch
+):
+    semester_id = db.semester()
+    room_id = db.room("SpecialRoom")
+    teacher_id = db.teacher("Special Owner", "special.owner")
+    item_id = db.execute(
+        "INSERT INTO special_timetable_items (code, description, teacher_username) VALUES (?, ?, ?)",
+        ("semtest", "Test seminar", "special.owner"),
+    )
+    special_id = db.execute(
+        """
+        INSERT INTO special_weekly_sessions
+            (item_id, semester_id, room_id, day_of_week, start_slot, end_slot, source_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (item_id, semester_id, room_id, 0, 2, 12, "semtest_pon_2_12_SpecialRoom"),
+    )
+    monkeypatch.setattr(reservationsmod, "check_day", lambda date: ("teaching", 0, 0))
+    freeze_now(monkeypatch)
+
+    login(client, "other")
+    response = client.post(
+        "/special_weekly_session_cancel",
+        json={"special_weekly_session_id": special_id, "date": "2026-06-15"},
+    )
+    assert response.status_code == 403
+
+    client.post("/logout")
+    login(client, "special.owner")
+    response = client.post(
+        "/special_weekly_session_cancel",
+        json={"special_weekly_session_id": special_id, "date": "2026-06-15"},
+    )
+    assert response.status_code == 200
+    assert response.get_json()["canceled"] is True
+
+    unassigned_item_id = db.execute(
+        "INSERT INTO special_timetable_items (code, description) VALUES (?, ?)",
+        ("semtest-unassigned", "Unassigned seminar"),
+    )
+    unassigned_id = db.execute(
+        """
+        INSERT INTO special_weekly_sessions
+            (item_id, semester_id, room_id, day_of_week, start_slot, end_slot, source_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (unassigned_item_id, semester_id, room_id, 0, 2, 12, "semtest-unassigned_pon_2_12_SpecialRoom"),
+    )
+    client.post("/logout")
+    login(client, "other")
+    response = client.post(
+        "/special_weekly_session_cancel",
+        json={"special_weekly_session_id": unassigned_id, "date": "2026-06-15"},
+    )
+    assert response.status_code == 403
+
+    client.post("/logout")
+    db.execute("INSERT INTO administrators (username) VALUES (?)", ("admin",))
+    login(client, "admin")
+    response = client.post(
+        "/special_weekly_session_cancel",
+        json={"special_weekly_session_id": unassigned_id, "date": "2026-06-15"},
+    )
+    assert response.status_code == 200
+    assert response.get_json()["canceled"] is True
