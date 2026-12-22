@@ -315,6 +315,57 @@ export const CellRenderers = {
 	}
     },
 
+    // Database-backed special weekly terms (seminars and similar room usage).
+    special: (cellData, date, hour, td, ctx) => {
+        td.classList.add("weekly", "special");
+        td.innerHTML = "";
+
+        const card = document.createElement("div");
+        card.className = "res-card cell-content";
+
+        const { topBar, left, right } = createCalendarTopBar();
+        if (cellData.conflict) {
+            td.classList.add("occupancy-conflict");
+            renderConflictIndicator(left, cellData.conflict_details);
+        }
+
+        renderCancelBtn(left, cellData.teacher_username, ctx, () =>
+            ctx.onToggleSpecial(cellData.special_weekly_session_id, date)
+        );
+
+        if (!cellData.canceled) {
+            const calData = {
+                id: cellData.special_weekly_session_id,
+                description: cellData.lecture_name,
+                username: cellData.teacher_username || "",
+                room: ctx.room,
+                start: cellData.start,
+                end: cellData.end,
+            };
+            right.appendChild(renderCalendarMenu(calData, date));
+        }
+
+        const info = document.createElement("div");
+        info.className = "res-info";
+        const canceledLabel = cellData.canceled ? " (отказано)" : "";
+        info.innerHTML = `
+            <span class="room">${cellData.room}</span><br />
+            <span>${cellData.lecture_name}${canceledLabel}</span>
+        `;
+
+        card.append(topBar, info);
+        td.appendChild(card);
+
+        if (cellData.canceled) {
+            td.classList.add("weekly-canceled");
+            attachDragSensor(td, ctx, hour);
+            card.style.position = "relative";
+            card.style.zIndex = "10";
+            card.style.pointerEvents = "none";
+            topBar.style.pointerEvents = "auto";
+        }
+    },
+
     // empty cells
     empty: (cellData, date, hour, td, ctx) => {
         td.classList.add("empty-slot");

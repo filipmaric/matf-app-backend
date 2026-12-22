@@ -231,5 +231,16 @@ export const API = {
             }),
         });
         return handleResponse(res, "Грешка при отказивању часа");
+    },
+    async toggleSpecialWeekly(specialWeeklySessionId, date) {
+        const res = await fetch(getUrl("/special_weekly_session_cancel"), {
+            method: "POST",
+            headers: withCsrfHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({
+                special_weekly_session_id: specialWeeklySessionId,
+                date: date,
+            }),
+        });
+        return handleResponse(res, "Грешка при отказивању посебног термина");
     }
 };

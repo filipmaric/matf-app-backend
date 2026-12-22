@@ -185,7 +185,8 @@ const TableManager = {
         const cellData = roomItems
             .filter(item => item.start <= hour && hour < item.end)
             .sort((a, b) => {
-                const regularClassPriority = (item) => item.type === 'weekly' ? 0 : 1;
+                const regularClassPriority = (item) =>
+                    ['weekly', 'special'].includes(item.type) ? 0 : 1;
                 return regularClassPriority(a) - regularClassPriority(b) || a.start - b.start;
             })[0];
 
@@ -196,6 +197,9 @@ const TableManager = {
 	} else if (cellData.type === 'weekly') {
 	    // For weekly entries, use the full object (or e.g. weekly_session_id)
 	    contentKey = JSON.stringify(cellData);
+	} else if (cellData.type === 'special') {
+	    // Consecutive hours of one special weekly entry must be merged.
+	    contentKey = JSON.stringify(cellData);
 	} else {
 	    // FOR RESERVATIONS: take only what makes them "the same" in a sequence
 	    contentKey = `res-${cellData.username}-${cellData.description}`;
@@ -204,7 +208,7 @@ const TableManager = {
         const prev = prevCells[room_id];
         if (prev && prev.key === contentKey) {
             prev.td.rowSpan++;
-            if (cellData?.type === "weekly" && cellData.canceled) {
+            if (['weekly', 'special'].includes(cellData?.type) && cellData.canceled) {
                 attachDragSensor(prev.td, { room_id, sensorContainer: prev.sensorContainer }, hour);
             }
             return null;
@@ -238,6 +242,10 @@ const TableManager = {
             },
             onToggleWeekly: async (id, date) => {
                 await API.toggleWeekly(id, date);
+                App.refresh(); // global refresh of the entire view
+            },
+            onToggleSpecial: async (id, date) => {
+                await API.toggleSpecialWeekly(id, date);
                 App.refresh(); // global refresh of the entire view
             }
         };

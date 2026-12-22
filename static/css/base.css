@@ -1037,11 +1037,13 @@ body {
 }
 
 .admin-attendance-shell {
-    max-width: 1200px;
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
 }
 
 .admin-attendance-table-wrap {
-    overflow-x: auto;
+    width: 100%;
 }
 
 .admin-attendance-table {
@@ -1055,11 +1057,78 @@ body {
     padding: 8px 10px;
     border-bottom: 1px solid #ddd;
     text-align: left;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .admin-attendance-table th {
     background: #f4f4f4;
+}
+
+.sortable-column {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: left;
+}
+
+.sortable-column::after {
+    content: "↕";
+    margin-left: 0.35rem;
+    color: #777;
+}
+
+th[aria-sort="ascending"] .sortable-column::after {
+    content: "↑";
+}
+
+th[aria-sort="descending"] .sortable-column::after {
+    content: "↓";
+}
+
+@media (max-width: 800px) {
+    .admin-attendance-table,
+    .admin-attendance-table tbody,
+    .admin-attendance-table tr,
+    .admin-attendance-table td {
+        display: block;
+        width: 100%;
+    }
+
+    .admin-attendance-table thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+    }
+
+    .admin-attendance-table tr {
+        margin-bottom: 12px;
+        padding: 6px 0;
+        border: 1px solid #ddd;
+        border-radius: 8px;
+    }
+
+    .admin-attendance-table td {
+        display: grid;
+        grid-template-columns: minmax(8rem, 35%) 1fr;
+        gap: 10px;
+        border-bottom: 0;
+        white-space: normal;
+    }
+
+    .admin-attendance-table td::before {
+        content: attr(data-label);
+        font-weight: 700;
+    }
 }
 
 .attendance-page-header {
@@ -1900,6 +1969,7 @@ table {
    ========================================================================== */
 .empty-slot { background-color: #fff; }
 .weekly     { background-color: #eee; }
+.special    { background-color: #eee9d6; }
 .reservation { background-color: #99ccff; }
 table.occupancy-table td.reservation {
     overflow: visible !important;
