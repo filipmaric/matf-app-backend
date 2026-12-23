@@ -140,6 +140,8 @@ def test_main_page_shows_admin_attendance_navigation_for_admins():
     assert "initializeSiteHeader" in source
     assert "onLogin: () => this.refresh()" in source
     assert "adminAttendance" in header_source
+    assert "adminMenu" in header_source
+    assert "admin-menu-wrap" in header_source
     assert "isAdmin ? 'block' : 'none'" in header_source
 
 

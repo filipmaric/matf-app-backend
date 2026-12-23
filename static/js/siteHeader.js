@@ -10,7 +10,9 @@ const elements = {
     logout: document.getElementById('logout'),
     reservations: document.getElementById('my-reservations-wrap'),
     oralExams: document.getElementById('oral-exams-wrap'),
+    adminMenu: document.getElementById('admin-menu-wrap'),
     adminAttendance: document.getElementById('admin-attendance-wrap'),
+    adminCourseEnrollments: document.getElementById('admin-course-enrollments-wrap'),
 };
 
 function setLoggedIn(username, isAdmin) {
@@ -19,7 +21,9 @@ function setLoggedIn(username, isAdmin) {
     elements.loginInfo.textContent = username;
     elements.reservations.style.display = 'block';
     elements.oralExams.style.display = 'block';
+    elements.adminMenu.style.display = isAdmin ? 'block' : 'none';
     elements.adminAttendance.style.display = isAdmin ? 'block' : 'none';
+    elements.adminCourseEnrollments.style.display = isAdmin ? 'block' : 'none';
 }
 
 function setLoggedOut() {
@@ -28,7 +32,9 @@ function setLoggedOut() {
     elements.loginInfo.textContent = '';
     elements.reservations.style.display = 'none';
     elements.oralExams.style.display = 'none';
+    elements.adminMenu.style.display = 'none';
     elements.adminAttendance.style.display = 'none';
+    elements.adminCourseEnrollments.style.display = 'none';
 }
 
 export const AuthManager = {

@@ -197,6 +197,46 @@ body {
     margin: 0;
 }
 
+.main-navigation .admin-navigation {
+    position: relative;
+}
+
+.main-navigation .admin-navigation summary {
+    color: #333;
+    cursor: pointer;
+    font-weight: 700;
+    list-style: none;
+}
+
+.main-navigation .admin-navigation summary::-webkit-details-marker {
+    display: none;
+}
+
+.main-navigation .admin-navigation summary::after {
+    content: " ▾";
+}
+
+.main-navigation .admin-navigation[open] summary::after {
+    content: " ▴";
+}
+
+.admin-navigation-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 10;
+    min-width: 210px;
+    padding: 8px 0;
+    border: 1px solid #d9d9d9;
+    border-radius: 4px;
+    background: #fff;
+    box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+}
+
+.admin-navigation-menu p {
+    padding: 6px 14px;
+}
+
 .main-navigation a {
     color: #333;
     font-weight: 700;

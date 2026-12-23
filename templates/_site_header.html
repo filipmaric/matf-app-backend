@@ -31,8 +31,16 @@
     <p id="oral-exams-wrap" style="display:none">
       <a class="{% if active_page == 'oral-exams' %}active{% endif %}" href="{{ app_url_for('oral_exam_views.oral_exams_view') }}">Усмени испити</a>
     </p>
-    <p id="admin-attendance-wrap" style="display:none">
-      <a class="{% if active_page == 'admin-attendance' %}active{% endif %}" href="{{ app_url_for('attendance.attendance_admin_view') }}">Присуство</a>
-    </p>
+    <details id="admin-menu-wrap" class="admin-navigation" style="display:none">
+      <summary>Администратор</summary>
+      <div class="admin-navigation-menu">
+        <p id="admin-attendance-wrap" style="display:none">
+          <a class="{% if active_page == 'admin-attendance' %}active{% endif %}" href="{{ app_url_for('attendance.attendance_admin_view') }}">Присуство</a>
+        </p>
+        <p id="admin-course-enrollments-wrap" style="display:none">
+          <a class="{% if active_page == 'course-enrollments' %}active{% endif %}" href="{{ app_url_for('course_enrollment_views.course_enrollments_view') }}">Уписани по курсевима</a>
+        </p>
+      </div>
+    </details>
   </nav>
 </header>
