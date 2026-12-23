@@ -127,6 +127,7 @@ from calendar_views import *  # noqa: F401,F403,E402 - re-export calendar helper
 
 import teacher_sessions_views as teacher_sessions_views_mod  # noqa: E402,F401 - teacher course-session explorer
 import group_sessions_views as group_sessions_views_mod  # noqa: E402,F401 - group course-session explorer
+import course_enrollment_views as course_enrollment_views_mod  # noqa: E402,F401 - admin course enrollment totals
 import oral_exam_views as oral_exam_views_mod  # noqa: E402,F401 - oral-exam selection
 
 import reservations as reservations_mod  # noqa: E402,F401 - registers reservation routes on import
@@ -148,6 +149,7 @@ app.register_blueprint(attendance_mod.bp)
 app.register_blueprint(calendar_views_mod.bp)
 app.register_blueprint(teacher_sessions_views_mod.bp)
 app.register_blueprint(group_sessions_views_mod.bp)
+app.register_blueprint(course_enrollment_views_mod.bp)
 app.register_blueprint(oral_exam_views_mod.bp)
 app.register_blueprint(reservations_mod.bp)
 app.register_blueprint(reservations_views_mod.bp)

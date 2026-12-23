@@ -1,0 +1,87 @@
+<!-- Copyright (c) 2026 Filip Marić. See LICENCE. -->
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+    <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <title>Број уписаних по курсевима</title>
+    <link rel="stylesheet" href="{{ app_url_for('static', filename='css/base.css') }}">
+</head>
+<body>
+  {% set page_title = 'Број уписаних по курсевима' %}
+  {% set active_page = 'course-enrollments' %}
+  {% include '_site_header.html' %}
+
+  <main class="page-shell admin-attendance-shell">
+    <section class="attendance-panel">
+      <h2>Курсеви и број уписаних студената</h2>
+      <p>За јесењи семестар приказани су и пролећни курсеви који имају виртуелне пријаве за јануарски/фебруарски испитни рок.</p>
+      {% if semesters %}
+        <form class="calendar-controls" method="get">
+          <label for="semester-id">Семестар</label>
+          <select id="semester-id" name="semester_id" onchange="this.form.submit()">
+            {% for semester in semesters %}
+              <option value="{{ semester.id }}"{% if selected_semester and semester.id == selected_semester.id %} selected{% endif %}>{{ semester.label }}</option>
+            {% endfor %}
+          </select>
+          <label for="view-mode">Приказ</label>
+          <select id="view-mode" name="view" onchange="this.form.submit()">
+            <option value="courses"{% if view_mode == 'courses' %} selected{% endif %}>Груписани курсеви</option>
+            <option value="subjects"{% if view_mode == 'subjects' %} selected{% endif %}>Појединачни предмети</option>
+          </select>
+          <noscript><button type="submit">Прикажи</button></noscript>
+        </form>
+        {% macro course_table(table_id, rows) %}
+          <div class="admin-attendance-table-wrap">
+            <table class="admin-attendance-table sortable-course-table" id="{{ table_id }}">
+              <thead>
+                <tr>
+                  <th scope="col"><button type="button" class="sortable-column" data-sort-key="code" data-sort-type="text">Шифра</button></th>
+                  <th scope="col"><button type="button" class="sortable-column" data-sort-key="name" data-sort-type="text">Курс</button></th>
+                  <th scope="col"><button type="button" class="sortable-column" data-sort-key="accreditations" data-sort-type="text">Акредитација</button></th>
+                  <th scope="col"><button type="button" class="sortable-column" data-sort-key="modules" data-sort-type="text">Модули</button></th>
+                  {% if view_mode == 'courses' %}<th scope="col"><button type="button" class="sortable-column" data-sort-key="subject-codes" data-sort-type="text">Шифре предмета</button></th>{% endif %}
+                  <th scope="col"><button type="button" class="sortable-column" data-sort-key="student-count" data-sort-type="number">Број пријављених студената</button></th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for course in rows %}
+                  <tr>
+                    <td data-label="Шифра" data-sort-key="code">{{ course.code or '—' }}</td>
+                    <td data-label="Курс" data-sort-key="name">{{ course.name }}</td>
+                    <td data-label="Акредитација" data-sort-key="accreditations">{{ course.accreditations or '—' }}</td>
+                    <td data-label="Модули" data-sort-key="modules">{{ course.modules or '—' }}</td>
+                    {% if view_mode == 'courses' %}<td data-label="Шифре предмета" data-sort-key="subject-codes">{{ course.subject_codes or '—' }}</td>{% endif %}
+                    <td data-label="Број пријављених студената" data-sort-key="student-count">{% if course.course_kind == 'virtual' %}{{ course.virtual_count }}{% else %}{{ course.regular_count }}{% endif %}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endmacro %}
+        {% set regular_courses = courses|selectattr('course_kind', 'equalto', 'regular')|list %}
+        {% set virtual_courses = courses|selectattr('course_kind', 'equalto', 'virtual')|list %}
+        {% if regular_courses %}
+          <h3>Обични курсеви</h3>
+          {{ course_table('regular-course-enrollments-table', regular_courses) }}
+        {% endif %}
+        {% if virtual_courses %}
+          <h3>Виртуелни курсеви</h3>
+          {{ course_table('virtual-course-enrollments-table', virtual_courses) }}
+        {% endif %}
+        {% if not regular_courses and not virtual_courses %}
+          <p>Нема курсева за изабрани семестар.</p>
+        {% endif %}
+      {% else %}
+        <p>У бази нема семестара.</p>
+      {% endif %}
+    </section>
+  </main>
+
+  <script>
+    window.APP_CONFIG = { BASE_PATH: "{{ config['APPLICATION_ROOT'] }}".replace(/\/$/, "") };
+  </script>
+  <script type="module" src="{{ app_url_for('static', filename='js/courseEnrollments.js') }}"></script>
+  <script type="module" src="{{ app_url_for('static', filename='js/siteHeaderBootstrap.js') }}"></script>
+</body>
+</html>
