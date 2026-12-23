@@ -227,11 +227,12 @@ export const CellRenderers = {
 	// reservation description
         // Keep only the part before '@' if this is an email address
         const username = cellData.username.split('@')[0];
+        const ownerName = cellData.owner_name || username;
         const info = document.createElement("div");
         info.className = "res-info";
         info.innerHTML = `
             <span class="room">${cellData.room}</span>
-            <span class="res-user">(${username})</span>
+            <span class="res-user">(${ownerName})</span>
             <div class="res-desc">${cellData.description}</div>
         `;
 

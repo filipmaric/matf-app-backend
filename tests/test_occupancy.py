@@ -35,6 +35,33 @@ def test_occupancy_reservation(client, db, monkeypatch):
     assert events[0]["can_cancel"] is True
 
 
+def test_occupancy_reservation_uses_teacher_name_with_username_fallback(client, db):
+    room_id = db.room("R1")
+    db.teacher("Known Owner", "known.owner")
+    known_id = db.reservation(
+        room_id=room_id,
+        date="2026-06-18",
+        start=2,
+        end=3,
+        description="known",
+        username="known.owner",
+    )
+    unknown_id = db.reservation(
+        room_id=room_id,
+        date="2026-06-18",
+        start=3,
+        end=4,
+        description="unknown",
+        username="unknown.owner",
+    )
+
+    events = client.get("/occupancy?date=2026-06-18").get_json()["rooms"][str(room_id)]
+    by_id = {event["id"]: event for event in events}
+
+    assert by_id[known_id]["owner_name"] == "Known Owner"
+    assert by_id[unknown_id]["owner_name"] == "unknown.owner"
+
+
 def test_occupancy_reservation_past_date_cannot_cancel(client, db):
     room_id = db.room("R1")
     past_date = (date.today() - timedelta(days=1)).isoformat()

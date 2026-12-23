@@ -135,7 +135,7 @@ function roomCard(room, event) {
     const fullTitle = event.type === "reservation" ? (event.description || "Резервација") : (event.lecture_name || "Настава");
     const title = fullTitle.split(/\s*(?:\/|–|—)\s*/)[0].trim() || fullTitle;
     const detail = event.type === "reservation"
-        ? (event.username || "Заузето")
+        ? (event.owner_name || event.username || "Заузето")
         : (event.teacher || (event.groups || []).join(", "));
     return `<article class="room-card room-busy"><div class="room-card-top"><span class="room-name">${escapeHtml(room.name)}</span><span class="room-badge">ЗАУЗЕТА</span></div><h4>${escapeHtml(title)}</h4><p>${escapeHtml(detail || "Заузето")}</p></article>`;
 }

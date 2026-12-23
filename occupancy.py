@@ -305,8 +305,11 @@ def occupancy():
             )
 
     q2 = """
-    SELECT reservations.id, room_id, r.name as room, start_slot, end_slot, description, username
-    FROM reservations JOIN rooms r ON reservations.room_id = r.id
+    SELECT reservations.id, room_id, r.name as room, start_slot, end_slot,
+           description, reservations.username, t.name AS owner_name
+    FROM reservations
+    JOIN rooms r ON reservations.room_id = r.id
+    LEFT JOIN teachers t ON t.username = reservations.username
     WHERE date = ?
     """
     reservation_params = [date]
@@ -328,6 +331,7 @@ def occupancy():
                 "end": r["end_slot"],
                 "description": r["description"],
                 "username": r["username"],
+                "owner_name": r["owner_name"] or r["username"],
                 "room": r["room"],
                 "attendance_open": attendance_is_open_now(
                     {
@@ -373,14 +377,14 @@ def _conflict_details(item):
             "lecture_name": item["lecture_name"], "teacher": item["teacher"],
             "groups": item["groups"],
         }
-    return {
-        "type": "reservation", "id": item["id"],
-        "start": item["start"], "end": item["end"],
-        "description": item["description"], "username": item["username"],
-    }
     if item["type"] == "special":
         return {
             "type": "special", "start": item["start"], "end": item["end"],
             "lecture_name": item["lecture_name"], "teacher": item.get("teacher"),
             "special_code": item.get("special_code"),
         }
+    return {
+        "type": "reservation", "id": item["id"],
+        "start": item["start"], "end": item["end"],
+        "description": item["description"], "username": item["username"],
+    }
