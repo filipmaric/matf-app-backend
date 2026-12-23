@@ -68,7 +68,7 @@ function renderCancelBtn(container, cellUsername, ctx, onAction) {
 
 function formatConflictEvent(detail) {
     const time = `${detail.start}:00–${detail.end}:00`;
-    if (detail.type === "weekly") {
+    if (detail.type === "weekly" || detail.type === "special") {
         const groups = detail.groups?.length ? ` · групе: ${detail.groups.join(", ")}` : "";
         return `${time} · ${detail.lecture_name || "Настава"} · ${detail.teacher || ""}${groups}`;
     }

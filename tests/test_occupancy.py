@@ -301,6 +301,58 @@ def test_occupancy_marks_overlapping_active_weekly_sessions_as_conflicts(client,
     assert room_events[1]["conflict_details"][0]["lecture_name"] == "NumericalMethods"
 
 
+def test_occupancy_handles_conflict_with_special_weekly_session(client, db):
+    schedule = db.schedule()
+    future_date = date.today() + timedelta(days=1)
+    db.execute(
+        "INSERT INTO days (date, kind, week_day) VALUES (?, ?, ?)",
+        (future_date.isoformat(), "teaching", future_date.weekday()),
+    )
+    schedule.lecture(
+        "NumericalMethods",
+        room="R1",
+        day=future_date.weekday(),
+        start=2,
+        end=4,
+    )
+    room_id = schedule.rooms["R1"]
+    item_id = db.execute(
+        "INSERT INTO special_timetable_items (code, description) VALUES (?, ?)",
+        ("semtest", "Test seminar"),
+    )
+    db.execute(
+        """
+        INSERT INTO special_weekly_sessions
+            (item_id, semester_id, room_id, day_of_week, start_slot, end_slot, source_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            item_id,
+            schedule.semester_id,
+            room_id,
+            future_date.weekday(),
+            3,
+            5,
+            "semtest_pon_3_5_R1",
+        ),
+    )
+
+    response = client.get(f"/occupancy?date={future_date.isoformat()}")
+
+    assert response.status_code == 200
+    room_events = response.get_json()["rooms"][str(room_id)]
+    special = next(event for event in room_events if event["type"] == "special")
+    assert special["conflict"] is True
+    assert special["conflict_details"][0] == {
+        "type": "weekly",
+        "start": 2,
+        "end": 4,
+        "lecture_name": "NumericalMethods",
+        "teacher": "Teacher",
+        "groups": [],
+    }
+
+
 def test_occupancy_does_not_mark_past_conflicts(client, db):
     schedule = db.schedule()
     schedule.lecture("NumericalMethods", room="R1", day=1, start=2, end=4)

@@ -363,3 +363,9 @@ def _conflict_details(item):
         "start": item["start"], "end": item["end"],
         "description": item["description"], "username": item["username"],
     }
+    if item["type"] == "special":
+        return {
+            "type": "special", "start": item["start"], "end": item["end"],
+            "lecture_name": item["lecture_name"], "teacher": item.get("teacher"),
+            "special_code": item.get("special_code"),
+        }
