@@ -70,8 +70,6 @@ def server_now_ms():
     return int(datetime.datetime.now().astimezone().timestamp() * 1000)
 
 
-
-
 # Room list and occupancy helpers.
 
 
@@ -100,26 +98,26 @@ def list_rooms():
     rows = query_db(query, tuple(params))
     rooms_list = [
         {
-            "id": r["id"],
-            "name": r["name"],
-            "capacity": r["capacity"],
-            "type": r["type"],
-            "location": r["location"],
-            "priority": r["priority"],
-            "floor_wing": r["floor_wing"],
-            "display_order": r["display_order"],
-            "building_priority": r["building_priority"],
+            "id": row["id"],
+            "name": row["name"],
+            "capacity": row["capacity"],
+            "type": row["type"],
+            "location": row["location"],
+            "priority": row["priority"],
+            "floor_wing": row["floor_wing"],
+            "display_order": row["display_order"],
+            "building_priority": row["building_priority"],
         }
-        for r in rows
+        for row in rows
     ]
 
     return jsonify(rooms_list)
+
+
 @bp.route("/server-time")
 def server_time():
     """Return the server clock used by browser-side time indicators."""
     return jsonify({"now_ms": server_now_ms()})
-
-
 
 
 def iso_to_weekday(date_str):
@@ -173,13 +171,12 @@ def _can_cancel_reservation_on_date(date_str, attendance_count=0, now=None):
     return date >= now.date() and attendance_count == 0
 
 
-
 # Read endpoints.
 
 
 @bp.route("/occupancy")
 def occupancy():
-    """Return the merged room occupancy for a single date."""
+    """Return the merged room occupancy for a single date and, optionally, building."""
     limited = enforce_rate_limit("occupancy", *RATE_LIMITS["occupancy"])
     if limited is not None:
         return limited
@@ -191,15 +188,14 @@ def occupancy():
         datetime.datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
         abort(400, "Неисправан формат датума. Очекивани формат је ГГГГ-ММ-ДД.")
+
     building = request.args.get("building", "").strip() or None
-
-
     kind, week_day, dow = check_day(date)
     now = datetime.datetime.now()
     result = {}
 
     if is_schedule_day(kind):
-        q = """
+        weekly_query = """
         SELECT ws.id AS ws_id,
                ws.room_id,
                r.name AS room,
@@ -228,10 +224,10 @@ def occupancy():
         """
         weekly_params = [date, dow, date]
         if building is not None:
-            q += " AND r.building_name = ?"
+            weekly_query += " AND r.building_name = ?"
             weekly_params.append(building)
         weekly_params.append(TEACHER_OFFICE_ROOM_TYPE)
-        q += """
+        weekly_query += """
           AND (r.type IS NULL OR r.type != ?)
         GROUP BY ws.id,
           ws.room_id,
@@ -244,8 +240,8 @@ def occupancy():
           t.name,
           t.username;
          """
-        for r in query_db(q, tuple(weekly_params)):
-            if bool(r["is_canceled"]):
+        for row in query_db(weekly_query, tuple(weekly_params)):
+            if bool(row["is_canceled"]):
                 overlap = query_db(
                     """
                     SELECT 1
@@ -254,32 +250,52 @@ def occupancy():
                       AND date = ?
                       AND (start_slot < ? AND ? < end_slot)
                     """,
-                    (r["room_id"], date, r["end_slot"], r["start_slot"]),
+                    (row["room_id"], date, row["end_slot"], row["start_slot"]),
                     one=True,
                 )
                 if overlap:
                     continue
 
-            room_id = str(r["room_id"])
+            room_id = str(row["room_id"])
             attendance_count = _attendance_count_for_event(
-                "weekly", r["ws_id"], date
+                "weekly", row["ws_id"], date
             )
             attendance_open = attendance_is_open_now(
                 {
                     "event_date": date,
-                    "start_slot": r["start_slot"],
-                    "end_slot": r["end_slot"],
+                    "start_slot": row["start_slot"],
+                    "end_slot": row["end_slot"],
                 },
                 now=now,
-            ) and not bool(r["is_canceled"])
+            ) and not bool(row["is_canceled"])
             _log_attendance_visibility(
                 "weekly",
-                r["ws_id"],
+                row["ws_id"],
                 date,
-                r["teacher_username"],
-                r["start_slot"],
-                r["end_slot"],
-                r["is_canceled"],
+                row["teacher_username"],
+                row["start_slot"],
+                row["end_slot"],
+                row["is_canceled"],
+                attendance_count,
+                attendance_open,
+                now,
+            )
+            attendance_open = attendance_is_open_now(
+                {
+                    "event_date": date,
+                    "start_slot": row["start_slot"],
+                    "end_slot": row["end_slot"],
+                },
+                now=now,
+            ) and not bool(row["is_canceled"])
+            _log_attendance_visibility(
+                "weekly",
+                row["ws_id"],
+                date,
+                row["teacher_username"],
+                row["start_slot"],
+                row["end_slot"],
+                row["is_canceled"],
                 attendance_count,
                 attendance_open,
                 now,
@@ -287,17 +303,17 @@ def occupancy():
             result.setdefault(room_id, []).append(
                 {
                     "type": "weekly",
-                    "weekly_session_id": r["ws_id"],
-                    "start": r["start_slot"],
-                    "end": r["end_slot"],
-                    "lecture_id": r["course_id"],
-                    "lecture_name": r["course_name"],
-                    "lecture_type": r["course_type"],
-                    "teacher": r["teacher"],
-                    "teacher_username": r["teacher_username"],
-                    "room": r["room"],
-                    "groups": r["groups"].split(",") if r["groups"] else [],
-                    "canceled": bool(r["is_canceled"]),
+                    "weekly_session_id": row["ws_id"],
+                    "start": row["start_slot"],
+                    "end": row["end_slot"],
+                    "lecture_id": row["course_id"],
+                    "lecture_name": row["course_name"],
+                    "lecture_type": row["course_type"],
+                    "teacher": row["teacher"],
+                    "teacher_username": row["teacher_username"],
+                    "room": row["room"],
+                    "groups": row["groups"].split(",") if row["groups"] else [],
+                    "canceled": bool(row["is_canceled"]),
                     "attendance_open": attendance_open,
                     "attendance_count": attendance_count,
                     "conflict": False,
@@ -332,8 +348,8 @@ def occupancy():
         if building is not None:
             special_query += " AND r.building_name = ?"
             special_params.append(building)
-        for r in query_db(special_query, tuple(special_params)):
-            if bool(r["is_canceled"]):
+        for row in query_db(special_query, tuple(special_params)):
+            if bool(row["is_canceled"]):
                 overlap = query_db(
                     """
                     SELECT 1
@@ -342,28 +358,28 @@ def occupancy():
                       AND date = ?
                       AND (start_slot < ? AND ? < end_slot)
                     """,
-                    (r["room_id"], date, r["end_slot"], r["start_slot"]),
+                    (row["room_id"], date, row["end_slot"], row["start_slot"]),
                     one=True,
                 )
                 if overlap:
                     continue
 
-            room_id = str(r["room_id"])
+            room_id = str(row["room_id"])
             result.setdefault(room_id, []).append(
                 {
                     "type": "special",
-                    "special_weekly_session_id": r["special_id"],
-                    "start": r["start_slot"],
-                    "end": r["end_slot"],
+                    "special_weekly_session_id": row["special_id"],
+                    "start": row["start_slot"],
+                    "end": row["end_slot"],
                     "lecture_id": None,
-                    "lecture_name": r["description"],
+                    "lecture_name": row["description"],
                     "lecture_type": None,
-                    "special_code": r["code"],
-                    "teacher": r["teacher"],
-                    "teacher_username": r["teacher_username"],
-                    "room": r["room"],
+                    "special_code": row["code"],
+                    "teacher": row["teacher"],
+                    "teacher_username": row["teacher_username"],
+                    "room": row["room"],
                     "groups": [],
-                    "canceled": bool(r["is_canceled"]),
+                    "canceled": bool(row["is_canceled"]),
                     "attendance_open": False,
                     "attendance_count": 0,
                     "conflict": False,
@@ -371,7 +387,7 @@ def occupancy():
                 }
             )
 
-    q2 = """
+    reservation_query = """
     SELECT reservations.id, room_id, r.name as room, start_slot, end_slot,
            description, reservations.username, t.name AS owner_name
     FROM reservations
@@ -381,26 +397,26 @@ def occupancy():
     """
     reservation_params = [date]
     if building is not None:
-        q2 += " AND r.building_name = ?"
+        reservation_query += " AND r.building_name = ?"
         reservation_params.append(building)
-    for r in query_db(q2, tuple(reservation_params)):
-        room_id = str(r["room_id"])
-        attendance_count = _attendance_count_for_event("reservation", r["id"], date)
+    for row in query_db(reservation_query, tuple(reservation_params)):
+        room_id = str(row["room_id"])
+        attendance_count = _attendance_count_for_event("reservation", row["id"], date)
         attendance_open = attendance_is_open_now(
             {
                 "reservation_date": date,
-                "start_slot": r["start_slot"],
-                "end_slot": r["end_slot"],
+                "start_slot": row["start_slot"],
+                "end_slot": row["end_slot"],
             },
             now=now,
         )
         _log_attendance_visibility(
             "reservation",
-            r["id"],
+            row["id"],
             date,
-            r["username"],
-            r["start_slot"],
-            r["end_slot"],
+            row["username"],
+            row["start_slot"],
+            row["end_slot"],
             False,
             attendance_count,
             attendance_open,
@@ -413,13 +429,13 @@ def occupancy():
         result.setdefault(room_id, []).append(
             {
                 "type": "reservation",
-                "id": r["id"],
-                "start": r["start_slot"],
-                "end": r["end_slot"],
-                "description": r["description"],
-                "username": r["username"],
-                "owner_name": r["owner_name"] or r["username"],
-                "room": r["room"],
+                "id": row["id"],
+                "start": row["start_slot"],
+                "end": row["end_slot"],
+                "description": row["description"],
+                "username": row["username"],
+                "owner_name": row["owner_name"] or row["username"],
+                "room": row["room"],
                 "attendance_open": attendance_open,
                 "attendance_count": attendance_count,
                 "can_cancel": can_cancel,
