@@ -149,3 +149,30 @@ def test_report_conflicts_clean_db_exits_zero(tmp_path):
 
     assert result.returncode == 0
     assert "No conflicts found after 2026-04-10T08:00" in result.stdout
+
+
+def test_report_conflicts_finds_special_weekly_term_overlap(tmp_path):
+    db_path = tmp_path / "special-conflicts.db"
+    init_conflict_db(db_path)
+
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.execute(
+            "INSERT INTO special_timetable_items (code, description) VALUES (?, ?)",
+            ("semkri", "Семинар - рачунарство и информатика"),
+        )
+        conn.execute(
+            """
+            INSERT INTO special_weekly_sessions
+                (item_id, semester_id, room_id, day_of_week, start_slot, end_slot, source_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (1, 1, 1, 4, 10, 12, "semkri_test"),
+        )
+    conn.close()
+
+    result = run_script(db_path, "2026-04-10T08:00:00")
+
+    assert result.returncode == 1
+    assert "special term #1" in result.stdout
+    assert "Семинар - рачунарство и информатика" in result.stdout

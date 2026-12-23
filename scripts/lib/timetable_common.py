@@ -616,6 +616,95 @@ def load_future_weekly_occurrences(conn, now):
     return events
 
 
+def load_future_special_occurrences(conn, now):
+    rows = conn.execute(
+        """
+        SELECT sws.id AS special_session_id,
+               sws.room_id,
+               ro.name AS room_name,
+               ro.code AS room_code,
+               sws.day_of_week,
+               sws.start_slot,
+               sws.end_slot,
+               i.code AS special_code,
+               i.description,
+               i.teacher_username,
+               t.name AS teacher_name,
+               s.start_date AS semester_start,
+               s.end_date AS semester_end
+        FROM special_weekly_sessions sws
+        JOIN special_timetable_items i ON i.id = sws.item_id
+        JOIN rooms ro ON ro.id = sws.room_id
+        JOIN semesters s ON s.id = sws.semester_id
+        LEFT JOIN teachers t ON t.username = i.teacher_username
+        WHERE ro.type IS NULL OR ro.type != ?
+        ORDER BY sws.id
+        """,
+        (TEACHER_OFFICE_ROOM_TYPE,),
+    ).fetchall()
+
+    days = load_days(conn, now.date())
+    canceled = conn.execute(
+        """
+        SELECT special_weekly_session_id, date
+        FROM special_weekly_cancellations
+        WHERE date >= ?
+        """,
+        (now.date().isoformat(),),
+    ).fetchall()
+    canceled_dates = {
+        (row["special_weekly_session_id"], dt.date.fromisoformat(row["date"]))
+        for row in canceled
+    }
+
+    events = []
+    for row in rows:
+        semester_start = dt.date.fromisoformat(row["semester_start"])
+        semester_end = dt.date.fromisoformat(row["semester_end"])
+        start_date = max(now.date(), semester_start)
+        current = start_date
+
+        while current <= semester_end:
+            day_info = days.get(current)
+            if not day_info or not is_schedule_day(day_info["kind"]):
+                current += dt.timedelta(days=1)
+                continue
+
+            if day_info["week_day"] != row["day_of_week"]:
+                current += dt.timedelta(days=1)
+                continue
+
+            if (row["special_session_id"], current) in canceled_dates:
+                current += dt.timedelta(days=1)
+                continue
+
+            start_dt = slot_datetime(current, row["start_slot"])
+            end_dt = slot_datetime(current, row["end_slot"])
+            if start_dt >= now:
+                events.append(
+                    {
+                        "kind": "special",
+                        "source_id": row["special_session_id"],
+                        "room_id": row["room_id"],
+                        "room_name": row["room_name"],
+                        "room_code": row["room_code"],
+                        "date": current,
+                        "start_dt": start_dt,
+                        "end_dt": end_dt,
+                        "start_slot": row["start_slot"],
+                        "end_slot": row["end_slot"],
+                        "special_code": row["special_code"],
+                        "description": row["description"],
+                        "teacher_name": row["teacher_name"],
+                        "teacher_username": row["teacher_username"],
+                    }
+                )
+
+            current += dt.timedelta(days=1)
+
+    return events
+
+
 def find_conflicts(events):
     grouped = defaultdict(list)
     for event in events:
@@ -662,7 +751,11 @@ def find_conflicts(events):
 
 
 def collect_future_conflicts(conn, now, focus_weekly_session_ids=None):
-    events = load_future_reservations(conn, now) + load_future_weekly_occurrences(conn, now)
+    events = (
+        load_future_reservations(conn, now)
+        + load_future_weekly_occurrences(conn, now)
+        + load_future_special_occurrences(conn, now)
+    )
     conflicts = find_conflicts(events)
     if focus_weekly_session_ids is None:
         return conflicts
@@ -685,6 +778,13 @@ def event_label(event):
         return (
             f"reservation #{event['source_id']} by {event['username']!r}"
             f"{desc}"
+        )
+
+    if event["kind"] == "special":
+        teacher = f" ({event['teacher_name']})" if event["teacher_name"] else ""
+        return (
+            f"special term #{event['source_id']} "
+            f"{event['description']} [{event['special_code']}]{teacher}"
         )
 
     return (
