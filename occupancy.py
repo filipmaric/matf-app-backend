@@ -3,16 +3,68 @@
 
 import datetime
 
-from flask import Blueprint, abort, jsonify, request
+from flask import Blueprint, abort, current_app, jsonify, request
+from flask_login import current_user
 
 from attendance import attendance_is_open_now
 from auth import RATE_LIMITS, enforce_rate_limit
 from calendar_common import is_schedule_day
+from config import ATTENDANCE_VISIBILITY_LOG
 from db import query_db
 from room_common import TEACHER_OFFICE_ROOM_TYPE
 
 
 bp = Blueprint("occupancy", __name__)
+
+
+def _log_attendance_visibility(
+    kind,
+    event_id,
+    event_date,
+    owner_username,
+    start_slot,
+    end_slot,
+    canceled,
+    attendance_count,
+    attendance_open,
+    now,
+):
+    """Log attendance visibility only for events owned by the current user."""
+    if (
+        not ATTENDANCE_VISIBILITY_LOG
+        or not current_user.is_authenticated
+        or current_user.username != owner_username
+    ):
+        return
+    icon_expected = bool(attendance_open or attendance_count > 0)
+    if attendance_open:
+        reason = "attendance_window_open"
+    elif attendance_count > 0:
+        reason = "has_attendance_records"
+    elif canceled:
+        reason = "canceled"
+    else:
+        reason = "outside_attendance_window"
+    current_app.logger.info(
+        "attendance_visibility user=%s ip=%s kind=%s event_id=%s date=%s "
+        "start=%s end=%s canceled=%s attendance_count=%s attendance_open=%s "
+        "icon_expected=%s reason=%s server_now=%s",
+        current_user.username,
+        request.remote_addr or "unknown",
+        kind,
+        event_id,
+        event_date,
+        start_slot,
+        end_slot,
+        int(bool(canceled)),
+        attendance_count,
+        int(bool(attendance_open)),
+        int(icon_expected),
+        reason,
+        now.isoformat(timespec="seconds"),
+    )
+
+
 def server_now_ms():
     """Return the current server time as an epoch timestamp in milliseconds."""
     return int(datetime.datetime.now().astimezone().timestamp() * 1000)
@@ -143,6 +195,7 @@ def occupancy():
 
 
     kind, week_day, dow = check_day(date)
+    now = datetime.datetime.now()
     result = {}
 
     if is_schedule_day(kind):
@@ -211,6 +264,26 @@ def occupancy():
             attendance_count = _attendance_count_for_event(
                 "weekly", r["ws_id"], date
             )
+            attendance_open = attendance_is_open_now(
+                {
+                    "event_date": date,
+                    "start_slot": r["start_slot"],
+                    "end_slot": r["end_slot"],
+                },
+                now=now,
+            ) and not bool(r["is_canceled"])
+            _log_attendance_visibility(
+                "weekly",
+                r["ws_id"],
+                date,
+                r["teacher_username"],
+                r["start_slot"],
+                r["end_slot"],
+                r["is_canceled"],
+                attendance_count,
+                attendance_open,
+                now,
+            )
             result.setdefault(room_id, []).append(
                 {
                     "type": "weekly",
@@ -225,13 +298,7 @@ def occupancy():
                     "room": r["room"],
                     "groups": r["groups"].split(",") if r["groups"] else [],
                     "canceled": bool(r["is_canceled"]),
-                    "attendance_open": attendance_is_open_now(
-                        {
-                            "event_date": date,
-                            "start_slot": r["start_slot"],
-                            "end_slot": r["end_slot"],
-                        }
-                    ) and not bool(r["is_canceled"]),
+                    "attendance_open": attendance_open,
                     "attendance_count": attendance_count,
                     "conflict": False,
                     "conflict_details": [],
@@ -319,6 +386,26 @@ def occupancy():
     for r in query_db(q2, tuple(reservation_params)):
         room_id = str(r["room_id"])
         attendance_count = _attendance_count_for_event("reservation", r["id"], date)
+        attendance_open = attendance_is_open_now(
+            {
+                "reservation_date": date,
+                "start_slot": r["start_slot"],
+                "end_slot": r["end_slot"],
+            },
+            now=now,
+        )
+        _log_attendance_visibility(
+            "reservation",
+            r["id"],
+            date,
+            r["username"],
+            r["start_slot"],
+            r["end_slot"],
+            False,
+            attendance_count,
+            attendance_open,
+            now,
+        )
         can_cancel = _can_cancel_reservation_on_date(
             date,
             attendance_count,
@@ -333,13 +420,7 @@ def occupancy():
                 "username": r["username"],
                 "owner_name": r["owner_name"] or r["username"],
                 "room": r["room"],
-                "attendance_open": attendance_is_open_now(
-                    {
-                        "reservation_date": date,
-                        "start_slot": r["start_slot"],
-                        "end_slot": r["end_slot"],
-                    }
-                ),
+                "attendance_open": attendance_open,
                 "attendance_count": attendance_count,
                 "can_cancel": can_cancel,
                 "conflict": False,
