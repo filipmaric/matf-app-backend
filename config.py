@@ -101,6 +101,10 @@ STATIC_URL_PATH = os.getenv("STATIC_URL_PATH", "/static")
 APPLICATION_ROOT = os.getenv("APPLICATION_ROOT", "/")
 # Path to the application log file.
 LOG_FILE = os.getenv("APP_LOG_FILE", os.path.join(BASE_DIR, "app.log"))
+# Whether to log attendance visibility decisions for the current user's events.
+ATTENDANCE_VISIBILITY_LOG = load_bool_env("ATTENDANCE_VISIBILITY_LOG", False)
+# Whether to log failed student attendance-submission attempts.
+ATTENDANCE_JOIN_FAILURE_LOG = load_bool_env("ATTENDANCE_JOIN_FAILURE_LOG", False)
 # Secret used to sign attendance QR/attempt tokens.
 ATTENDANCE_SECRET = load_secret_env("ATTENDANCE_SECRET", "attendance-secret")
 # Secret used to sign mobile action setup codes.
