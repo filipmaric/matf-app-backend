@@ -2,6 +2,7 @@
 import datetime
 
 import attendance as attendancemod
+import auth as authmod
 import app as myapp
 
 
@@ -62,6 +63,7 @@ def test_guest_registration_is_disabled_by_default(client, db, monkeypatch):
 
 def test_qr_join_redirect_preserves_application_root(client, db, monkeypatch):
     monkeypatch.setattr(attendancemod, "attendance_is_open_now", lambda row, now=None: True)
+    monkeypatch.setattr(authmod, "radius_auth", lambda username, password: True)
     monkeypatch.setitem(client.application.config, "APPLICATION_ROOT", "/matf-app")
     event_id, event_date = make_event(db)
     login(client)
