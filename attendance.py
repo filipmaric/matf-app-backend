@@ -17,6 +17,7 @@ from config import (
     ATTENDANCE_PREVIOUS_CHALLENGE_ROUNDS,
     ATTENDANCE_SECRET,
     ATTENDANCE_ATTEMPT_TTL,
+    ATTENDANCE_JOIN_FAILURE_LOG,
     ATTENDANCE_SESSION_TTL,
     REVIEW_MODE,
 )
@@ -1794,8 +1795,34 @@ def attendance_spot_check_submit(kind, event_id, event_date):
 @bp.route('/attendance/<kind>/<int:event_id>/<event_date>/join', methods=['POST'])
 def attendance_join_submit(kind, event_id, event_date):
     """Accept a student attendance check-in after validating credentials and the challenge code."""
+    def failure_response(payload, status, reason, username=None):
+        if ATTENDANCE_JOIN_FAILURE_LOG:
+            current_app.logger.warning(
+                "attendance_join_failure user=%s ip=%s kind=%s event_id=%s date=%s "
+                "status=%s reason=%s",
+                username or "unknown",
+                attendance_client_ip(),
+                kind,
+                event_id,
+                event_date,
+                status,
+                reason,
+            )
+        return jsonify(payload), status
+
     limited = enforce_rate_limit("attendance", *RATE_LIMITS["attendance"])
     if limited is not None:
+        if ATTENDANCE_JOIN_FAILURE_LOG:
+            current_app.logger.warning(
+                "attendance_join_failure user=%s ip=%s kind=%s event_id=%s date=%s "
+                "status=%s reason=rate_limited",
+                "unknown",
+                attendance_client_ip(),
+                kind,
+                event_id,
+                event_date,
+                limited.status_code,
+            )
         return limited
 
     attendance_cleanup_expired_attempt_failures()
@@ -1804,16 +1831,16 @@ def attendance_join_submit(kind, event_id, event_date):
 
     row = attendance_event_row(kind, event_id, event_date)
     if not row:
-        return jsonify({'error': 'Термин није пронађен.'}), 404
+        return failure_response({'error': 'Термин није пронађен.'}, 404, "event_not_found")
     if kind == 'weekly' and bool(row.get('is_canceled')):
-        return jsonify({'error_code': 'attendance_canceled', 'error': 'Овај час је отказан.'}), 409
+        return failure_response({'error_code': 'attendance_canceled', 'error': 'Овај час је отказан.'}, 409, "canceled")
     if not attendance_is_open_now(row):
-        return jsonify({'error_code': 'attendance_outside_class_time', 'error': attendance_not_open_message()}), 403
+        return failure_response({'error_code': 'attendance_outside_class_time', 'error': attendance_not_open_message()}, 403, "outside_attendance_window")
     if not attendance_session_state_for_event(kind, event_id, event_date)["active"]:
-        return jsonify({'error_code': 'attendance_not_started', 'error': 'Наставник још није започео пријављивање.'}), 403
+        return failure_response({'error_code': 'attendance_not_started', 'error': 'Наставник још није започео пријављивање.'}, 403, "attendance_session_not_started")
     data = attendance_json_object()
     if data is None:
-        return jsonify({'error': 'Тело захтева мора бити JSON објекат.'}), 400
+        return failure_response({'error': 'Тело захтева мора бити JSON објекат.'}, 400, "invalid_json")
     selected_code = data.get('selected_code')
     mobile_session = attendance_mobile_session_from_request()
     geofence_state = attendance_geofence_state_for_event(kind, event_id, event_date, row=row)
@@ -1826,60 +1853,60 @@ def attendance_join_submit(kind, event_id, event_date):
     if mobile_session:
         supplied_username = data.get('username')
         if supplied_username is not None and not isinstance(supplied_username, str):
-            return jsonify({'error': 'Корисничко име мора бити текстуална вредност.'}), 400
+            return failure_response({'error': 'Корисничко име мора бити текстуална вредност.'}, 400, "invalid_username_type")
         attendance_attempt_token = data.get('attendance_attempt_token', '')
         join_token = data.get('join_token', '')
         if not isinstance(attendance_attempt_token, str) or not isinstance(join_token, str):
-            return jsonify({'error': 'Токен пријаве није важећи.'}), 400
+            return failure_response({'error': 'Токен пријаве није важећи.'}, 400, "invalid_attempt_token")
         attempt_token = attendance_attempt_token.strip() or join_token.strip()
         if not attempt_token:
-            return jsonify({'error_code': 'attendance_attempt_required', 'error': 'Потребан је токен покушаја пријаве.'}), 400
+            return failure_response({'error_code': 'attendance_attempt_required', 'error': 'Потребан је токен покушаја пријаве.'}, 400, "attempt_required")
         if attendance_attempt_is_blocked_raw(attempt_token):
-            return jsonify({'error_code': 'attendance_attempt_blocked', 'error': attendance_attempt_blocked_message()}), 403
+            return failure_response({'error_code': 'attendance_attempt_blocked', 'error': attendance_attempt_blocked_message()}, 403, "attempt_blocked")
         if not attendance_validate_attempt_token(kind, event_id, event_date, attempt_token):
-            return jsonify({'error_code': 'attendance_attempt_expired', 'error': 'Покушај је истекао. Поново скенирајте QR код.'}), 403
+            return failure_response({'error_code': 'attendance_attempt_expired', 'error': 'Покушај је истекао. Поново скенирајте QR код.'}, 403, "attempt_expired")
         username = mobile_session["user"]["radius_username"].strip()
         if supplied_username is not None and supplied_username.strip() != username:
-            return jsonify({'error': 'Корисничко име не одговара пријављеном кориснику.'}), 403
+            return failure_response({'error': 'Корисничко име не одговара пријављеном кориснику.'}, 403, "username_mismatch", username)
         password = None
         geofence_checked = bool(geofence_state["available"] and geofence_state["enabled"])
         if geofence_checked and not geofence_state["locations"]:
-            return jsonify({"error_code": "attendance_location_missing", "error": "Локација за ову учионицу није подешена."}), 403
+            return failure_response({"error_code": "attendance_location_missing", "error": "Локација за ову учионицу није подешена."}, 403, "location_configuration_missing", username)
         if geofence_checked:
             if latitude is None or longitude is None:
-                return jsonify({"error_code": "attendance_location_required", "error": "Потребна је локација уређаја."}), 403
+                return failure_response({"error_code": "attendance_location_required", "error": "Потребна је локација уређаја."}, 403, "location_required", username)
             allowed, closest = attendance_location_is_allowed_in_set(latitude, longitude, geofence_state["locations"])
             if not allowed:
                 attendance_attempt_block(attempt_token)
                 payload = attendance_geofence_rejection_payload(latitude, longitude, closest)
                 payload["error"] = "Локација није у дозвољеном опсегу. Покушај је закључан. Поново скенирајте QR код."
-                return jsonify(payload), 403
+                return failure_response(payload, 403, "outside_geofence", username)
         else:
             geofence_checked = False
     else:
         attempt_token = attendance_attempt_from_request(kind, event_id, event_date)
         attempt_status = attendance_attempt_status(kind, event_id, event_date)
         if attempt_status == "blocked":
-            return jsonify({'error_code': 'attendance_attempt_blocked', 'error': attendance_attempt_blocked_message()}), 403
+            return failure_response({'error_code': 'attendance_attempt_blocked', 'error': attendance_attempt_blocked_message()}, 403, "attempt_blocked")
         if attempt_status != "valid":
-            return jsonify({'error_code': 'attendance_attempt_expired', 'error': 'Покушај је истекао. Поново скенирајте QR код.'}), 403
+            return failure_response({'error_code': 'attendance_attempt_expired', 'error': 'Покушај је истекао. Поново скенирајте QR код.'}, 403, "attempt_expired")
         username = data.get('username', '')
         password = None if guest_registration_enabled else data.get('password', '')
         if not isinstance(username, str) or (password is not None and not isinstance(password, str)):
-            return jsonify({'error': 'Корисничко име и лозинка морају бити текстуалне вредности.'}), 400
+            return failure_response({'error': 'Корисничко име и лозинка морају бити текстуалне вредности.'}, 400, "invalid_credentials_type")
         username = username.strip()
         geofence_checked = False
 
     if not username:
-        return jsonify({'error': 'Корисничко име је обавезно.'}), 400
+        return failure_response({'error': 'Корисничко име је обавезно.'}, 400, "username_required")
     if password is not None and not password:
-        return jsonify({'error': 'Корисничко име и лозинка су обавезни.'}), 400
+        return failure_response({'error': 'Корисничко име и лозинка су обавезни.'}, 400, "password_required", username)
 
     if guest_registration_enabled and not attendance_student_exists(username):
-        return jsonify({
+        return failure_response({
             'error_code': 'attendance_unknown_username',
             'error': 'Корисничко име не постоји.',
-        }), 404
+        }, 404, "unknown_username", username)
 
     guest_device_token = attendance_guest_device_token() if guest_registration_enabled else None
     new_guest_device_cookie = None
@@ -1901,26 +1928,26 @@ def attendance_join_submit(kind, event_id, event_date):
             one=True,
         )
         if device_registration and device_registration['username'] != username:
-            return jsonify({
+            return failure_response({
                 'error_code': 'attendance_device_already_registered',
                 'error': 'Овај уређај је већ искоришћен за пријаву на овом термину.',
-            }), 409
+            }, 409, "device_already_registered", username)
 
     if isinstance(selected_code, bool):
         selected_code = None
     try:
         selected_code = int(selected_code)
     except (TypeError, ValueError):
-        return jsonify({'error_code': 'attendance_selected_code_required', 'error': 'Број за потврду је обавезан.'}), 400
+        return failure_response({'error_code': 'attendance_selected_code_required', 'error': 'Број за потврду је обавезан.'}, 400, "selected_code_required", username)
 
     if not attendance_code_is_valid(kind, event_id, event_date, selected_code):
         state = attendance_attempt_record_failure(attempt_token)
         if state and state["blocked"]:
-            return jsonify({'error_code': 'attendance_attempt_blocked', 'error': attendance_attempt_blocked_message()}), 403
-        return jsonify({'error_code': 'attendance_wrong_code', 'error': 'Погрешан број. Сачекајте нови круг.'}), 409
+            return failure_response({'error_code': 'attendance_attempt_blocked', 'error': attendance_attempt_blocked_message()}, 403, "attempt_blocked", username)
+        return failure_response({'error_code': 'attendance_wrong_code', 'error': 'Погрешан број. Сачекајте нови круг.'}, 409, "wrong_code", username)
 
     if password is not None and not student_radius_auth(username, password):
-        return jsonify({'error': 'Корисничко име или лозинка нису исправни.'}), 401
+        return failure_response({'error': 'Корисничко име или лозинка нису исправни.'}, 401, "invalid_credentials", username)
 
     if guest_device_hash:
         execute_db(
@@ -1940,10 +1967,10 @@ def attendance_join_submit(kind, event_id, event_date):
             one=True,
         )
         if device_registration['username'] != username:
-            return jsonify({
+            return failure_response({
                 'error_code': 'attendance_device_already_registered',
                 'error': 'Овај уређај је већ искоришћен за пријаву на овом термину.',
-            }), 409
+            }, 409, "device_already_registered", username)
 
     failure_state = attendance_attempt_failure_state_raw(attempt_token) or {}
     attendance_attempt_clear_failures(attempt_token)
