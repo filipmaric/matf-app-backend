@@ -239,16 +239,28 @@ const TableManager = {
                 window.location.href = `${basePath}/my_reservations?${params.toString()}`;
             },
             onDelete: async (id) => {
-                await API.deleteReservation(id);
-                App.refresh(); // global refresh of the entire view
+                try {
+                    await API.deleteReservation(id);
+                    App.refresh(); // global refresh of the entire view
+                } catch (err) {
+                    alert(err.data?.error || err.message || "Операција није успела.");
+                }
             },
             onToggleWeekly: async (id, date) => {
-                await API.toggleWeekly(id, date);
-                App.refresh(); // global refresh of the entire view
+                try {
+                    await API.toggleWeekly(id, date);
+                    App.refresh(); // global refresh of the entire view
+                } catch (err) {
+                    alert(err.data?.error || err.message || "Операција није успела.");
+                }
             },
             onToggleSpecial: async (id, date) => {
-                await API.toggleSpecialWeekly(id, date);
-                App.refresh(); // global refresh of the entire view
+                try {
+                    await API.toggleSpecialWeekly(id, date);
+                    App.refresh(); // global refresh of the entire view
+                } catch (err) {
+                    alert(err.data?.error || err.message || "Операција није успела.");
+                }
             }
         };
 
