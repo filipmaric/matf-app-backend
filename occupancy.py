@@ -369,3 +369,18 @@ def _conflict_details(item):
             "lecture_name": item["lecture_name"], "teacher": item.get("teacher"),
             "special_code": item.get("special_code"),
         }
+            if bool(r["is_canceled"]):
+                overlap = query_db(
+                    """
+                    SELECT 1
+                    FROM reservations
+                    WHERE room_id = ?
+                      AND date = ?
+                      AND (start_slot < ? AND ? < end_slot)
+                    """
+                    (r["room_id"], date, r["end_slot"], r["start_slot"]),
+                    one=True,
+                )
+                if overlap:
+                    continue
+

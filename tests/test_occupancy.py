@@ -353,6 +353,64 @@ def test_occupancy_handles_conflict_with_special_weekly_session(client, db):
     }
 
 
+def test_occupancy_hides_canceled_special_session_overlapping_reservation(client, db):
+    schedule = db.schedule()
+    future_date = date.today() + timedelta(days=1)
+    db.execute(
+        "INSERT INTO days (date, kind, week_day) VALUES (?, ?, ?)",
+        (future_date.isoformat(), "teaching", future_date.weekday()),
+    )
+    schedule.lecture(
+        "NumericalMethods",
+        room="R1",
+        day=future_date.weekday(),
+        start=8,
+        end=9,
+    )
+    room_id = schedule.rooms["R1"]
+    item_id = db.execute(
+        "INSERT INTO special_timetable_items (code, description) VALUES (?, ?)",
+        ("semcancel", "Canceled seminar"),
+    )
+    special_id = db.execute(
+        """
+        INSERT INTO special_weekly_sessions
+            (item_id, semester_id, room_id, day_of_week, start_slot, end_slot, source_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            item_id,
+            schedule.semester_id,
+            room_id,
+            future_date.weekday(),
+            3,
+            5,
+            "semcancel_pon_3_5_R1",
+        ),
+    )
+    db.execute(
+        "INSERT INTO special_weekly_cancellations (special_weekly_session_id, date, username) VALUES (?, ?, ?)",
+        (special_id, future_date.isoformat(), "admin"),
+    )
+    db.reservation(
+        room_id=room_id,
+        date=future_date.isoformat(),
+        start=4,
+        end=6,
+        description="overlap",
+    )
+
+    response = client.get(f"/occupancy?date={future_date.isoformat()}")
+
+    assert response.status_code == 200
+    room_events = response.get_json()["rooms"][str(room_id)]
+    assert not any(event["type"] == "special" for event in room_events)
+    assert any(
+        event["type"] == "reservation" and event["description"] == "overlap"
+        for event in room_events
+    )
+
+
 def test_occupancy_does_not_mark_past_conflicts(client, db):
     schedule = db.schedule()
     schedule.lecture("NumericalMethods", room="R1", day=1, start=2, end=4)
