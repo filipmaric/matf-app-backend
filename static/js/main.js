@@ -186,8 +186,10 @@ const TableManager = {
             .filter(item => item.start <= hour && hour < item.end)
             .sort((a, b) => {
                 const regularClassPriority = (item) =>
-                    ['weekly', 'special'].includes(item.type) ? 0 : 1;
-                return regularClassPriority(a) - regularClassPriority(b) || a.start - b.start;
+                    item.type === 'weekly' ? 0 : 1;
+                const displayPriority = (item) =>
+                    item.type === 'special' ? 0 : regularClassPriority(item);
+                return displayPriority(a) - displayPriority(b) || a.start - b.start;
             })[0];
 
         let contentKey = '';
