@@ -64,19 +64,23 @@ def test_guest_registration_is_disabled_by_default(client, db, monkeypatch):
 def test_qr_join_redirect_preserves_application_root(client, db, monkeypatch):
     monkeypatch.setattr(attendancemod, "attendance_is_open_now", lambda row, now=None: True)
     monkeypatch.setattr(authmod, "radius_auth", lambda username, password: True)
-    monkeypatch.setitem(client.application.config, "APPLICATION_ROOT", "/matf-app")
     event_id, event_date = make_event(db)
-    login(client)
+    logged_in = login(client)
+    assert logged_in.status_code == 200, logged_in.get_json()
 
     started = client.post(
         f"/attendance/weekly/{event_id}/{event_date}/session",
         json={"active": True},
     )
-    assert started.status_code == 200
+    assert started.status_code == 200, started.get_json()
     join_token = myapp.attendance_join_token("weekly", event_id, event_date)
 
+    # Set the public prefix only for the redirect under test. The proxy
+    # forwards the QR request to Flask without that prefix.
+    monkeypatch.setitem(client.application.config, "APPLICATION_ROOT", "/matf-app")
     response = client.get(
         f"/attendance/weekly/{event_id}/{event_date}/join/{join_token}",
+        base_url="http://localhost/",
         follow_redirects=False,
     )
 
