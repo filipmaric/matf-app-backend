@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Filip Marić. See LICENCE.
 # Download and synchronize Hypatia course-session exports for one academic year.
 set -euo pipefail
 umask 077

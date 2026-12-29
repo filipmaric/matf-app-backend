@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Filip Marić. See LICENCE.
 # Download and import the student directory from Hypatia.
 set -euo pipefail
 umask 077

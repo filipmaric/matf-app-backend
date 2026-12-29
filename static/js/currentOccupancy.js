@@ -29,6 +29,11 @@ const currentHour = () => new Date().getHours();
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>\"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
 }[character]));
+const compactTeacherName = (name) => {
+    const parts = String(name ?? "").trim().split(/\s+/).filter(Boolean);
+    if (parts.length < 2) return parts.join(" ");
+    return `${parts[0].charAt(0)}. ${parts.slice(1).join(" ")}`;
+};
 
 function updateClock() {
     const now = new Date();
@@ -39,8 +44,15 @@ function updateClock() {
 
 function setFullscreenState(active) {
     document.body.classList.toggle("live-fullscreen", active);
+    document.body.classList.remove("live-centered");
     fullscreenToggle.setAttribute("aria-pressed", String(active));
     fullscreenToggle.textContent = active ? "⛶ Изађи из целог екрана" : "⛶ Цео екран";
+    requestAnimationFrame(() => {
+        fitRoomCardHeight();
+        fitRoomTitles();
+        fitFullscreenPosition();
+        alignFullScheduleQr();
+    });
 }
 
 function setupFullScheduleQr() {
@@ -64,6 +76,93 @@ function alignFullScheduleQr() {
         qr.style.bottom = "auto";
         requestAnimationFrame(() => qr.classList.add("is-aligned"));
     });
+}
+
+function fitRoomTitles() {
+    const fullscreen = document.body.classList.contains("live-fullscreen");
+    for (const detail of buildingView.querySelectorAll(".room-busy p")) {
+        detail.style.fontSize = "";
+        const fullDetail = detail.dataset.fullDetail || detail.textContent;
+        const compactDetail = detail.dataset.compactDetail || fullDetail;
+        detail.textContent = fullDetail;
+        if (!fullscreen) continue;
+
+        if (detail.scrollWidth > detail.clientWidth && compactDetail !== fullDetail) {
+            detail.textContent = compactDetail;
+        }
+        let fontSize = parseFloat(getComputedStyle(detail).fontSize);
+        while (detail.scrollWidth > detail.clientWidth && fontSize > 15) {
+            fontSize = Math.max(15, fontSize - 0.5);
+            detail.style.fontSize = `${fontSize}px`;
+        }
+    }
+    buildingView.querySelectorAll(".room-title h4").forEach((title) => {
+        title.style.fontSize = "";
+        title.style.removeProperty("--title-lines");
+        if (!fullscreen) return;
+
+        const availableHeight = title.parentElement.getBoundingClientRect().height;
+        const maxFontSize = parseFloat(getComputedStyle(title).fontSize);
+        const minFontSize = Math.min(14, maxFontSize);
+        title.style.display = "block";
+        let fontSize = maxFontSize;
+        let lines;
+        while (true) {
+            title.style.fontSize = `${fontSize}px`;
+            const lineHeight = parseFloat(getComputedStyle(title).lineHeight);
+            lines = Math.min(3, Math.floor((availableHeight + 0.05) / lineHeight));
+            const textHeight = title.getBoundingClientRect().height;
+            if (textHeight <= lines * lineHeight + 0.05 || fontSize === minFontSize) break;
+            fontSize = Math.max(minFontSize, fontSize - 0.5);
+        }
+        title.style.display = "";
+        title.style.setProperty("--title-lines", String(Math.max(1, lines)));
+    });
+}
+
+function fitRoomCardHeight() {
+    document.body.classList.remove("live-centered");
+    if (!document.body.classList.contains("live-fullscreen")) {
+        buildingView.style.removeProperty("--room-card-height");
+        return;
+    }
+    const heading = buildingView.querySelector(".building-heading");
+    const groups = [...buildingView.querySelectorAll(".room-group")];
+    if (!heading || !groups.length) return;
+
+    let cardRows = 0;
+    let fixedHeight = 0;
+    for (const group of groups) {
+        const cards = group.querySelectorAll(".room-card");
+        const rows = Math.max(1, Math.ceil(cards.length / 5));
+        cardRows += rows;
+        const grid = group.querySelector(".room-grid");
+        const gridStyle = getComputedStyle(grid);
+        const gridPadding = parseFloat(gridStyle.paddingTop) + parseFloat(gridStyle.paddingBottom);
+        const rowGap = parseFloat(gridStyle.rowGap) || 0;
+        // The floor label sits beside the cards and uses the same row height.
+        fixedHeight += gridPadding + (rows - 1) * rowGap
+            + parseFloat(getComputedStyle(group).borderTopWidth);
+    }
+
+    const top = buildingView.getBoundingClientRect().top;
+    const bottomMargin = 18;
+    const available = window.innerHeight - top - heading.getBoundingClientRect().height - bottomMargin;
+    const cardHeight = Math.floor((available - fixedHeight) / cardRows);
+    buildingView.style.setProperty("--room-card-height", `${Math.max(92, cardHeight)}px`);
+}
+
+function fitFullscreenPosition() {
+    if (!document.body.classList.contains("live-fullscreen")) return;
+    const shell = document.querySelector(".live-occupancy-shell");
+    if (!shell || !buildingView.children.length) return;
+    const shellStyle = getComputedStyle(shell);
+    const bottomPadding = parseFloat(shellStyle.paddingBottom) || 0;
+    const contentBottom = buildingView.getBoundingClientRect().bottom + bottomPadding;
+    document.body.classList.toggle(
+        "live-centered",
+        contentBottom <= window.innerHeight - 12,
+    );
 }
 
 async function toggleFullscreen() {
@@ -127,17 +226,32 @@ function render() {
     buildingView.innerHTML = `
       <div class="building-heading"><div><span class="building-kicker">ЗАУЗЕЋЕ УЧИОНИЦА · ${escapeHtml(slotLabel)}</span><h3>${escapeHtml(selected)}</h3></div><div class="building-count"><strong>${free}</strong><span>слободно од ${busyRooms.length}</span></div></div>
       ${groups.map((group) => `<section class="room-group"><h4>${escapeHtml(group.label)}</h4><div class="room-grid">${group.items.map(({ room, event }) => roomCard(room, event)).join("")}</div></section>`).join("")}`;
-    alignFullScheduleQr();
+    requestAnimationFrame(() => {
+        fitRoomCardHeight();
+        fitRoomTitles();
+        fitFullscreenPosition();
+        alignFullScheduleQr();
+    });
 }
 
 function roomCard(room, event) {
     if (!event) return `<article class="room-card room-free"><div class="room-card-top"><span class="room-name">${escapeHtml(room.name)}</span><span class="room-badge">СЛОБОДНА</span></div><p>Нема наставе у овом сату</p></article>`;
+    if (event.type === "special") {
+        const specialTitle = escapeHtml(event.lecture_name || "Посебан термин");
+        return `<article class="room-card room-busy room-special"><div class="room-card-top"><span class="room-name">${escapeHtml(room.name)}</span><span class="room-badge">ЗАУЗЕТА</span></div><div class="room-title"><h4 title="${specialTitle}">${specialTitle}</h4></div></article>`;
+    }
     const fullTitle = event.type === "reservation" ? (event.description || "Резервација") : (event.lecture_name || "Настава");
     const title = fullTitle.split(/\s*(?:\/|–|—)\s*/)[0].trim() || fullTitle;
-    const detail = event.type === "reservation"
+    const fullDetail = event.type === "reservation"
         ? (event.owner_name || event.username || "Заузето")
         : (event.teacher || (event.groups || []).join(", "));
-    return `<article class="room-card room-busy"><div class="room-card-top"><span class="room-name">${escapeHtml(room.name)}</span><span class="room-badge">ЗАУЗЕТА</span></div><h4>${escapeHtml(title)}</h4><p>${escapeHtml(detail || "Заузето")}</p></article>`;
+    const detail = fullDetail;
+    const compactDetail = compactTeacherName(fullDetail);
+    const safeDetail = escapeHtml(detail || "Заузето");
+    const safeCompactDetail = escapeHtml(compactDetail || "Заузето");
+    const safeFullDetail = escapeHtml(fullDetail || "Заузето");
+    const eventClass = event.type === "reservation" ? " room-reservation" : "";
+    return `<article class="room-card room-busy${eventClass}"><div class="room-card-top"><span class="room-name">${escapeHtml(room.name)}</span><span class="room-badge">ЗАУЗЕТА</span></div><div class="room-title"><h4>${escapeHtml(title)}</h4></div><p data-full-detail="${safeFullDetail}" data-compact-detail="${safeCompactDetail}" title="${safeFullDetail}">${safeDetail}</p></article>`;
 }
 
 function setupBuildings() {
@@ -193,7 +307,12 @@ function scheduleHourlyRefresh() {
 updateClock();
 setFullscreenState(fullscreenLayoutRequested);
 setupFullScheduleQr();
-window.addEventListener("resize", alignFullScheduleQr);
+window.addEventListener("resize", () => {
+    fitRoomCardHeight();
+    fitRoomTitles();
+    fitFullscreenPosition();
+    alignFullScheduleQr();
+});
 if (window.ResizeObserver) new ResizeObserver(alignFullScheduleQr).observe(buildingView);
 fullscreenToggle.addEventListener("click", () => toggleFullscreen().catch((error) => console.error("Fullscreen failed", error)));
 document.addEventListener("fullscreenchange", () => setFullscreenState(Boolean(document.fullscreenElement) || fullscreenLayoutRequested));

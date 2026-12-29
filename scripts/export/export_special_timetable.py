@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Filip Marić. See LICENCE.
 """Export non-course weekly timetable entries in the compact import format."""
 
 from __future__ import annotations
